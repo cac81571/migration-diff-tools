@@ -1,0 +1,1073 @@
+package jp.example.migrationdiff;
+
+import javax.swing.BorderFactory;
+import javax.swing.DefaultComboBoxModel;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JFrame;
+import javax.swing.Icon;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTable;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.JSplitPane;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.UIManager;
+import javax.swing.WindowConstants;
+import java.awt.BasicStroke;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Desktop;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.FlowLayout;
+import java.awt.GridLayout;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
+import java.awt.RenderingHints;
+import java.awt.geom.Path2D;
+import java.io.File;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Properties;
+
+public class MigrationDiffToolFrame extends JFrame {
+
+    /** 線だけのミニマルなフォルダ形（OS アイコンに依存しない） */
+    private static final class SimpleFolderOutlineIcon implements Icon {
+        private final int w;
+        private final int h;
+
+        SimpleFolderOutlineIcon(int w, int h) {
+            this.w = w;
+            this.h = h;
+        }
+
+        @Override
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                Color fg = null;
+                if (c != null) {
+                    fg = c.isEnabled() ? UIManager.getColor("Button.foreground") : UIManager.getColor("Button.disabledForeground");
+                }
+                if (fg == null) {
+                    fg = UIManager.getColor("Label.foreground");
+                }
+                if (fg == null) {
+                    fg = new Color(0x40, 0x40, 0x40);
+                }
+                g2.setColor(fg);
+                float sw = Math.max(1f, (w + h) / 32f);
+                g2.setStroke(new BasicStroke(sw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+
+                float s = Math.min(w, h) / 16f;
+                Path2D.Float p = new Path2D.Float();
+                p.moveTo(2 * s, 13 * s);
+                p.lineTo(14 * s, 13 * s);
+                p.lineTo(14 * s, 8 * s);
+                p.lineTo(8 * s, 8 * s);
+                p.lineTo(7 * s, 6 * s);
+                p.lineTo(3 * s, 6 * s);
+                p.lineTo(2 * s, 8 * s);
+                p.closePath();
+
+                g2.translate(x, y);
+                g2.draw(p);
+            } finally {
+                g2.dispose();
+            }
+        }
+
+        @Override
+        public int getIconWidth() {
+            return w;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return h;
+        }
+    }
+
+    private static Icon cachedFolderIcon;
+
+    /** 対象パス／コピー先グリッドの縮小下限（ウィンドウリサイズ時） */
+    private static final Dimension PATH_GRID_SCROLL_MIN = new Dimension(80, 96);
+    /** 移行前／移行後ブロックの間隔（{@link GridLayout} の hgap） */
+    private static final int TWIN_GRID_COLUMN_GAP_PX = 8;
+    /** 対象パス／コピー先 {@link JSplitPane} の行：前後セルとの縦すき */
+    private static final Insets PATH_TABLES_SPLIT_ROW_INSETS = new Insets(6, 3, 6, 3);
+    /** 分割のすぐ上（対象パスグリッド下）・下（コピーボタン上）の余白 */
+    private static final int PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER = 6;
+    private static final int PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP = 6;
+
+    /** 入力セル・ボタン（やや狭め） */
+    private static final Insets INSETS = new Insets(2, 3, 2, 3);
+    /** ラベルは縦方向を最小に */
+    private static final Insets LABEL_INSETS = new Insets(0, 3, 1, 3);
+
+    private static final int EXTRACT_COPY_BTN_WIDTH_PX = 100;
+
+    private static final String DEFAULT_BEFORE_COPY_DEST = "C:\\tmp\\移行前";
+    private static final String DEFAULT_AFTER_COPY_DEST = "C:\\tmp\\移行後";
+    private static final String DEFAULT_DIFF_OUTPUT_FOLDER = "C:\\tmp\\diff";
+
+    /** 全幅行のラベル幅を揃え、テキストフィールド開始 X を一致させる */
+    private static final class LabelColumnMetrics {
+        static final int WIDTH_PX = computeWidth();
+
+        private static int computeWidth() {
+            JLabel probe = new JLabel();
+            Font f = UIManager.getFont("Label.font");
+            if (f != null) {
+                probe.setFont(f);
+            }
+            int max = 0;
+            String[] samples = {
+                    "移行前 プロジェクト",
+                    "移行後 プロジェクト",
+                    "移行前 コピー先",
+                    "移行後 コピー先",
+                    "機能名",
+                    "対象ファイル名",
+                    "WinMergeパス",
+                    "DIFF出力フォルダ",
+                    "DIFFファイル名",
+                    "移行前 DIFFフォルダ",
+                    "移行後 DIFFフォルダ",
+            };
+            for (String s : samples) {
+                probe.setText(s);
+                max = Math.max(max, probe.getPreferredSize().width);
+            }
+            return max + 12;
+        }
+
+        private LabelColumnMetrics() {}
+    }
+
+    private final JTextField tfBeforeProject = new JTextField();
+    private final JTextField tfBeforeCopyDest = new JTextField();
+    private final JTextField tfWinMerge = new JTextField();
+    private final JTextArea taBeforeAdditional = new JTextArea(4, 28);
+    private final JTable tableBeforeTargets = PathGridTables.newTable();
+    private final JTable tableBeforeCopyList = PathGridTables.newTable();
+    private final JTextField tfBeforeDiffFolder = new JTextField();
+
+    private final JTextField tfAfterProject = new JTextField();
+    private final JTextField tfAfterCopyDest = new JTextField();
+    private final JTextField tfFeatureName = new JTextField();
+    private final JTextArea taAfterAdditional = new JTextArea(4, 28);
+    private final JTable tableAfterTargets = PathGridTables.newTable();
+    private final JTable tableAfterCopyList = PathGridTables.newTable();
+    private final JTextField tfAfterDiffFolder = new JTextField();
+    /** ファイルDIFF／フォルダDIFF で共通利用（候補は {@link DiffFileNameConfig}） */
+    private final DiffFileNameConfig diffFileNameConfig;
+    private final JComboBox<String> comboDiffFileName;
+    /** DIFF 結果などの出力先（フォルダ） */
+    private final JTextField tfDiffOutputFolder = new JTextField();
+
+    /** 「抽出」で実行するスクリプト候補（{@link ExtractScriptConfig}） */
+    private final ExtractScriptConfig extractScriptConfig;
+    private final JComboBox<String> comboExtractScript;
+
+    private final JButton btnExtract = new JButton("抽出");
+    /** 移行後 対象ファイルパス行の右側（収集スクリプト） */
+    private final JButton btnCollect = new JButton("収集");
+    private final JButton btnCopy = new JButton("コピー");
+    private final JButton btnFileDiff = new JButton("ファイルDIFF");
+    private final JButton btnFolderDiff = new JButton("フォルダDIFF");
+    /** GridBag の広いセル内でも WEST に固定してボタンを左寄せ（隣り合わせ） */
+    private final JPanel diffActionsPanel = new JPanel(new BorderLayout());
+    private final JPanel diffButtonPair = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+
+    /** 対象ファイル名と対象パス／コピー一覧ブロックの縦分割 */
+    private JSplitPane namesTargetPathsSplit;
+    /** 対象ファイルパス／コピー一覧の縦分割 */
+    private JSplitPane pathTablesSplit;
+    /** メインフォーム／ログの縦分割 */
+    private JSplitPane mainLogSplit;
+    private final JTextArea taLog = new JTextArea();
+
+    /** {@link #applySavedUiState()} で読み込み、{@link #restoreSplitDividerLocations()} で適用 */
+    private double savedSplitNamesTargetPaths = Double.NaN;
+    private double savedSplitTargetsCopy = Double.NaN;
+    private double savedSplitMainLog = Double.NaN;
+
+    private final GroovyScriptRunner groovyRunner;
+
+    public MigrationDiffToolFrame() {
+        super("マイグレーションDIFFツール");
+        setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
+        setMinimumSize(new Dimension(980, 720));
+
+        groovyRunner = new GroovyScriptRunner(GroovyScriptRunner.resolveScriptsDirectory());
+
+        diffFileNameConfig = DiffFileNameConfig.load(
+                UiStateStore.stateDirectory().resolve(DiffFileNameConfig.FILE_NAME));
+        DefaultComboBoxModel<String> diffNameModel = new DefaultComboBoxModel<>();
+        for (String choice : diffFileNameConfig.getChoices()) {
+            diffNameModel.addElement(choice);
+        }
+        comboDiffFileName = new JComboBox<>(diffNameModel);
+        comboDiffFileName.setEditable(true);
+
+        extractScriptConfig = ExtractScriptConfig.load(
+                UiStateStore.stateDirectory().resolve(ExtractScriptConfig.FILE_NAME));
+        DefaultComboBoxModel<String> extractScriptModel = new DefaultComboBoxModel<>();
+        for (String name : extractScriptConfig.getChoices()) {
+            extractScriptModel.addElement(name);
+        }
+        comboExtractScript = new JComboBox<>(extractScriptModel);
+        comboExtractScript.setPrototypeDisplayValue("extractTargets.groovy");
+        comboExtractScript.setToolTipText(
+                "実行する抽出スクリプト（~/migration-diff-tools/extract-scripts.properties で候補を変更）");
+
+        taBeforeAdditional.setLineWrap(true);
+        taAfterAdditional.setLineWrap(true);
+
+        PathGridTables.attachRowPopup(tableBeforeTargets);
+        PathGridTables.attachRowPopup(tableBeforeCopyList);
+        PathGridTables.attachRowPopup(tableAfterTargets);
+        PathGridTables.attachRowPopup(tableAfterCopyList);
+
+        btnExtract.addActionListener(e -> runExtractScriptAsync());
+        btnCollect.addActionListener(e -> runScriptAsync("collect.groovy"));
+        btnCopy.addActionListener(e -> runCopyScriptAsync());
+        btnFileDiff.addActionListener(e -> runScriptAsync("fileDiff.groovy"));
+        btnFolderDiff.addActionListener(e -> runScriptAsync("folderDiff.groovy"));
+        diffButtonPair.add(btnFileDiff);
+        diffButtonPair.add(btnFolderDiff);
+        diffActionsPanel.add(diffButtonPair, BorderLayout.WEST);
+        diffActionsPanel.setOpaque(false);
+
+        pinButtonWidth(btnExtract, EXTRACT_COPY_BTN_WIDTH_PX);
+        pinButtonWidth(btnCollect, EXTRACT_COPY_BTN_WIDTH_PX);
+        pinButtonWidth(btnCopy, EXTRACT_COPY_BTN_WIDTH_PX);
+
+        Font textAreaFont = UIManager.getFont("TextArea.font");
+        if (textAreaFont != null) {
+            taLog.setFont(new Font(Font.MONOSPACED, Font.PLAIN, textAreaFont.getSize()));
+        } else {
+            taLog.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+        }
+        taLog.setEditable(false);
+        taLog.setLineWrap(false);
+
+        JPanel root = new JPanel(new BorderLayout());
+        root.setBorder(BorderFactory.createEmptyBorder(8, 10, 10, 10));
+
+        JPanel mainGrid = buildMainGrid();
+        mainGrid.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
+
+        JScrollPane logScroll = new JScrollPane(taLog);
+        logScroll.setMinimumSize(new Dimension(80, 72));
+        logScroll.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createTitledBorder("ログ"),
+                logScroll.getBorder()));
+
+        mainLogSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, mainGrid, logScroll);
+        mainLogSplit.setResizeWeight(0.78);
+        mainLogSplit.setContinuousLayout(true);
+        mainLogSplit.setOneTouchExpandable(true);
+        mainLogSplit.setBorder(null);
+
+        root.add(mainLogSplit, BorderLayout.CENTER);
+
+        setContentPane(root);
+        applySavedUiState();
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                persistUiStateQuietly();
+            }
+        });
+        pack();
+        SwingUtilities.invokeLater(this::restoreSplitDividerLocations);
+        setLocationRelativeTo(null);
+    }
+
+    private void restoreSplitDividerLocations() {
+        if (namesTargetPathsSplit != null && !Double.isNaN(savedSplitNamesTargetPaths)) {
+            namesTargetPathsSplit.setDividerLocation(savedSplitNamesTargetPaths);
+        }
+        if (pathTablesSplit != null && !Double.isNaN(savedSplitTargetsCopy)) {
+            pathTablesSplit.setDividerLocation(savedSplitTargetsCopy);
+        }
+        if (mainLogSplit != null && !Double.isNaN(savedSplitMainLog)) {
+            mainLogSplit.setDividerLocation(savedSplitMainLog);
+        }
+    }
+
+    private static double dividerProportion(JSplitPane sp) {
+        if (sp == null) {
+            return Double.NaN;
+        }
+        int total = sp.getOrientation() == JSplitPane.VERTICAL_SPLIT ? sp.getHeight() : sp.getWidth();
+        int ds = sp.getDividerSize();
+        if (total <= ds + 40) {
+            return Double.NaN;
+        }
+        double p = sp.getDividerLocation() / (double) total;
+        if (p < 0.05 || p > 0.95) {
+            return Double.NaN;
+        }
+        return p;
+    }
+
+    private static double parseSplitProp(Properties p, String key) {
+        String s = p.getProperty(key);
+        if (s == null || s.isBlank()) {
+            return Double.NaN;
+        }
+        try {
+            double v = Double.parseDouble(s.trim());
+            return (v > 0.05 && v < 0.95) ? v : Double.NaN;
+        } catch (NumberFormatException e) {
+            return Double.NaN;
+        }
+    }
+
+    private void applySavedUiState() {
+        try {
+            Properties p = UiStateStore.load();
+            savedSplitNamesTargetPaths = parseSplitProp(p, UiStateStore.K_SPLIT_NAMES_TARGET_PATHS);
+            savedSplitTargetsCopy = parseSplitProp(p, UiStateStore.K_SPLIT_TARGETS_COPY);
+            savedSplitMainLog = parseSplitProp(p, UiStateStore.K_SPLIT_MAIN_LOG);
+            tfBeforeProject.setText(propOrEmpty(p, UiStateStore.K_BEFORE_PROJECT));
+            tfBeforeCopyDest.setText(nonBlankOr(propOrEmpty(p, UiStateStore.K_BEFORE_COPY_DEST), DEFAULT_BEFORE_COPY_DEST));
+            taBeforeAdditional.setText(propOrEmpty(p, UiStateStore.K_BEFORE_ADDITIONAL));
+            PathGridTables.fillFromStoredMultiline(tableBeforeTargets, propOrEmpty(p, UiStateStore.K_BEFORE_TARGETS));
+            PathGridTables.fillFromStoredMultiline(tableBeforeCopyList, propOrEmpty(p, UiStateStore.K_BEFORE_COPY_LIST));
+            tfBeforeDiffFolder.setText(propOrEmpty(p, UiStateStore.K_BEFORE_DIFF_FOLDER));
+
+            tfAfterProject.setText(propOrEmpty(p, UiStateStore.K_AFTER_PROJECT));
+            tfAfterCopyDest.setText(nonBlankOr(propOrEmpty(p, UiStateStore.K_AFTER_COPY_DEST), DEFAULT_AFTER_COPY_DEST));
+            tfFeatureName.setText(propOrEmpty(p, UiStateStore.K_AFTER_FEATURE));
+            taAfterAdditional.setText(propOrEmpty(p, UiStateStore.K_AFTER_ADDITIONAL));
+            PathGridTables.fillFromStoredMultiline(tableAfterTargets, propOrEmpty(p, UiStateStore.K_AFTER_TARGETS));
+            PathGridTables.fillFromStoredMultiline(tableAfterCopyList, propOrEmpty(p, UiStateStore.K_AFTER_COPY_LIST));
+            tfAfterDiffFolder.setText(propOrEmpty(p, UiStateStore.K_AFTER_DIFF_FOLDER));
+
+            tfWinMerge.setText(propOrEmpty(p, UiStateStore.K_WINMERGE_PATH));
+            tfDiffOutputFolder.setText(nonBlankOr(propOrEmpty(p, UiStateStore.K_DIFF_OUTPUT_FOLDER), DEFAULT_DIFF_OUTPUT_FOLDER));
+            applyDiffFileNameSelection(propOrEmpty(p, UiStateStore.K_DIFF_FILE_NAME));
+            applyExtractScriptSelection(propOrEmpty(p, UiStateStore.K_EXTRACT_SCRIPT));
+        } catch (IOException ignored) {
+            tfBeforeCopyDest.setText(DEFAULT_BEFORE_COPY_DEST);
+            tfAfterCopyDest.setText(DEFAULT_AFTER_COPY_DEST);
+            tfDiffOutputFolder.setText(DEFAULT_DIFF_OUTPUT_FOLDER);
+            applyDiffFileNameSelection("");
+            applyExtractScriptSelection("");
+        }
+    }
+
+    private static String nonBlankOr(String value, String fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        String t = value.trim();
+        return t.isEmpty() ? fallback : t;
+    }
+
+    private void applyExtractScriptSelection(String savedFromUiState) {
+        String use = savedFromUiState == null ? "" : savedFromUiState.trim();
+        if (use.isEmpty()) {
+            use = extractScriptConfig.getDefaultValue();
+        }
+        DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboExtractScript.getModel();
+        int found = -1;
+        for (int i = 0; i < model.getSize(); i++) {
+            if (use.equals(model.getElementAt(i))) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            comboExtractScript.setSelectedIndex(found);
+        } else if (!use.isEmpty()) {
+            model.insertElementAt(use, 0);
+            comboExtractScript.setSelectedIndex(0);
+        } else if (model.getSize() > 0) {
+            comboExtractScript.setSelectedIndex(0);
+        }
+    }
+
+    private String selectedExtractScriptFile() {
+        Object o = comboExtractScript.getSelectedItem();
+        return o == null ? "" : o.toString().trim();
+    }
+
+    private void applyDiffFileNameSelection(String savedFromUiState) {
+        String use = savedFromUiState == null ? "" : savedFromUiState.trim();
+        if (use.isEmpty()) {
+            use = diffFileNameConfig.getDefaultValue();
+        }
+        DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboDiffFileName.getModel();
+        int found = -1;
+        for (int i = 0; i < model.getSize(); i++) {
+            if (use.equals(model.getElementAt(i))) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            comboDiffFileName.setSelectedIndex(found);
+        } else if (!use.isEmpty()) {
+            model.insertElementAt(use, 0);
+            comboDiffFileName.setSelectedIndex(0);
+        } else {
+            comboDiffFileName.setSelectedItem(null);
+        }
+        Component ec = comboDiffFileName.getEditor().getEditorComponent();
+        if (ec instanceof JTextField tf) {
+            tf.setText(use);
+        }
+    }
+
+    private String currentDiffFileNameText() {
+        Component ec = comboDiffFileName.getEditor().getEditorComponent();
+        if (ec instanceof JTextField tf) {
+            return tf.getText().trim();
+        }
+        Object o = comboDiffFileName.getSelectedItem();
+        return o == null ? "" : o.toString().trim();
+    }
+
+    private static String propOrEmpty(Properties p, String key) {
+        String v = p.getProperty(key);
+        return v != null ? v : "";
+    }
+
+    private Properties collectUiState() {
+        Properties p = new Properties();
+        p.setProperty(UiStateStore.K_BEFORE_PROJECT, tfBeforeProject.getText());
+        p.setProperty(UiStateStore.K_BEFORE_COPY_DEST, tfBeforeCopyDest.getText());
+        p.setProperty(UiStateStore.K_BEFORE_ADDITIONAL, taBeforeAdditional.getText());
+        p.setProperty(UiStateStore.K_BEFORE_TARGETS, PathGridTables.toStoredMultiline(tableBeforeTargets));
+        p.setProperty(UiStateStore.K_BEFORE_COPY_LIST, PathGridTables.toStoredMultiline(tableBeforeCopyList));
+        p.setProperty(UiStateStore.K_BEFORE_DIFF_FOLDER, tfBeforeDiffFolder.getText());
+
+        p.setProperty(UiStateStore.K_AFTER_PROJECT, tfAfterProject.getText());
+        p.setProperty(UiStateStore.K_AFTER_COPY_DEST, tfAfterCopyDest.getText());
+        p.setProperty(UiStateStore.K_AFTER_FEATURE, tfFeatureName.getText());
+        p.setProperty(UiStateStore.K_AFTER_ADDITIONAL, taAfterAdditional.getText());
+        p.setProperty(UiStateStore.K_AFTER_TARGETS, PathGridTables.toStoredMultiline(tableAfterTargets));
+        p.setProperty(UiStateStore.K_AFTER_COPY_LIST, PathGridTables.toStoredMultiline(tableAfterCopyList));
+        p.setProperty(UiStateStore.K_AFTER_DIFF_FOLDER, tfAfterDiffFolder.getText());
+
+        p.setProperty(UiStateStore.K_WINMERGE_PATH, tfWinMerge.getText());
+        p.setProperty(UiStateStore.K_DIFF_OUTPUT_FOLDER, tfDiffOutputFolder.getText());
+        p.setProperty(UiStateStore.K_DIFF_FILE_NAME, currentDiffFileNameText());
+        p.setProperty(UiStateStore.K_EXTRACT_SCRIPT, selectedExtractScriptFile());
+
+        double ntp = dividerProportion(namesTargetPathsSplit);
+        if (!Double.isNaN(ntp)) {
+            p.setProperty(UiStateStore.K_SPLIT_NAMES_TARGET_PATHS, String.valueOf(ntp));
+        }
+        double tcp = dividerProportion(pathTablesSplit);
+        if (!Double.isNaN(tcp)) {
+            p.setProperty(UiStateStore.K_SPLIT_TARGETS_COPY, String.valueOf(tcp));
+        }
+        double ml = dividerProportion(mainLogSplit);
+        if (!Double.isNaN(ml)) {
+            p.setProperty(UiStateStore.K_SPLIT_MAIN_LOG, String.valueOf(ml));
+        }
+        return p;
+    }
+
+    private void persistUiStateQuietly() {
+        try {
+            UiStateStore.save(collectUiState());
+        } catch (IOException ex) {
+            System.err.println("UI状態の保存に失敗しました: " + UiStateStore.stateFile() + " — " + ex.getMessage());
+        }
+    }
+
+    /**
+     * 移行前／移行後のプロジェクト・コピー先は全幅で縦並び。その下から従来どおり左右 2 ブロック。
+     * 抽出・コピーは {@code gridwidth = 6}。
+     */
+    private JPanel buildMainGrid() {
+        JPanel p = new JPanel(new GridBagLayout());
+        int y = 0;
+
+        y = addFullWidthPathRow(p, y, "移行前 プロジェクト", tfBeforeProject);
+        y = addFullWidthPathRow(p, y, "移行後 プロジェクト", tfAfterProject);
+        y = addFullWidthPathRow(p, y, "移行前 コピー先", tfBeforeCopyDest);
+        y = addFullWidthPathRow(p, y, "移行後 コピー先", tfAfterCopyDest);
+        y = addFeatureNameRow(p, y);
+        y = addNamesAndPathsSplitRow(p, y);
+        y = addTwinDiffFolderColumns(p, y);
+        y = addFullWidthPlainFieldRow(p, y, "WinMergeパス", tfWinMerge);
+        y = addFullWidthPathRow(p, y, "DIFF出力フォルダ", tfDiffOutputFolder);
+        y = addDiffFileNameRow(p, y);
+        return p;
+    }
+
+    /** 対象ファイル名（テキスト）と、その下の対象パス／コピー一覧 {@link JSplitPane} を縦分割 */
+    private int addNamesAndPathsSplitRow(JPanel p, int y) {
+        JPanel namesPanel = buildTwinTargetFileNamePanel();
+        namesPanel.setMinimumSize(new Dimension(0, 88));
+
+        JSplitPane pathsInner = buildPathTablesSplitPane();
+
+        namesTargetPathsSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, namesPanel, pathsInner);
+        namesTargetPathsSplit.setResizeWeight(0.22);
+        namesTargetPathsSplit.setContinuousLayout(true);
+        namesTargetPathsSplit.setOneTouchExpandable(true);
+        namesTargetPathsSplit.setBorder(null);
+
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = y;
+        gc.gridwidth = 6;
+        gc.weightx = 1.0;
+        gc.weighty = 1.0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.anchor = GridBagConstraints.PAGE_START;
+        gc.insets = PATH_TABLES_SPLIT_ROW_INSETS;
+        p.add(namesTargetPathsSplit, gc);
+        return y + 1;
+    }
+
+    private JPanel buildTwinTargetFileNamePanel() {
+        JPanel panel = new JPanel(new GridBagLayout());
+        JScrollPane sL = new JScrollPane(taBeforeAdditional);
+        JScrollPane sR = new JScrollPane(taAfterAdditional);
+
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridy = 0;
+        gc.gridx = 0;
+        gc.gridwidth = 3;
+        gc.anchor = GridBagConstraints.LINE_START;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.weightx = 1.0;
+        gc.weighty = 0;
+        gc.insets = LABEL_INSETS;
+        panel.add(new JLabel("対象ファイル名"), gc);
+        gc.gridx = 3;
+        gc.gridwidth = 3;
+        panel.add(new JLabel("対象ファイル名"), gc);
+
+        gc.gridy = 1;
+        gc.gridx = 0;
+        gc.gridwidth = 3;
+        gc.weightx = 1.0;
+        gc.weighty = 1.0;
+        gc.fill = GridBagConstraints.BOTH;
+        gc.insets = INSETS;
+        panel.add(sL, gc);
+        gc.gridx = 3;
+        gc.gridwidth = 3;
+        panel.add(sR, gc);
+        return panel;
+    }
+
+    /** 対象パス〜コピー一覧を縦 {@link JSplitPane} で分割（{@link #pathTablesSplit} を設定） */
+    private JSplitPane buildPathTablesSplitPane() {
+        JPanel upper = new JPanel(new BorderLayout());
+        JPanel targetsPanel = createTwinPathGridPanel(
+                "移行前 対象ファイルパス", tableBeforeTargets,
+                "移行後 対象ファイルパス", tableAfterTargets,
+                btnCollect);
+        targetsPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER, 0));
+        upper.add(targetsPanel, BorderLayout.CENTER);
+
+        JPanel lower = new JPanel(new BorderLayout());
+        JPanel copyPanel = createTwinPathGridPanel(
+                "移行前 コピー一覧", tableBeforeCopyList,
+                "移行後 コピー一覧", tableAfterCopyList,
+                btnCopy);
+        copyPanel.setBorder(BorderFactory.createEmptyBorder(PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP, 0, 0, 0));
+        lower.add(copyPanel, BorderLayout.CENTER);
+
+        upper.setMinimumSize(new Dimension(0, 96));
+        lower.setMinimumSize(new Dimension(0, 96));
+
+        pathTablesSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upper, lower);
+        pathTablesSplit.setResizeWeight(0.5);
+        pathTablesSplit.setContinuousLayout(true);
+        pathTablesSplit.setOneTouchExpandable(true);
+        pathTablesSplit.setBorder(null);
+        return pathTablesSplit;
+    }
+
+    private JPanel createTwinPathGridPanel(String lblL, JTable tblL, String lblR, JTable tblR) {
+        return createTwinPathGridPanel(lblL, tblL, lblR, tblR, null);
+    }
+
+    /**
+     * {@code trailingRightHeader} があれば「移行後」側ラベル行の右端に配置（抽出コンボ＋ボタン／コピーボタン等）。
+     */
+    private JPanel createTwinPathGridPanel(String lblL, JTable tblL, String lblR, JTable tblR,
+            JComponent trailingRightHeader) {
+        JScrollPane sL = new JScrollPane(tblL);
+        JScrollPane sR = new JScrollPane(tblR);
+        sL.setMinimumSize(PATH_GRID_SCROLL_MIN);
+        sR.setMinimumSize(PATH_GRID_SCROLL_MIN);
+
+        /* GridLayout は列幅を常に同一にする（GridBag の weight では preferred 差でずれが残るため） */
+        int g = TWIN_GRID_COLUMN_GAP_PX;
+        JPanel headerRow = new JPanel(new GridLayout(1, 2, g, 0));
+        headerRow.setOpaque(false);
+        JPanel leftHead = new JPanel(new BorderLayout());
+        leftHead.setOpaque(false);
+        leftHead.add(new JLabel(lblL), BorderLayout.WEST);
+        headerRow.add(leftHead);
+        JPanel rightHeadCell = new JPanel(new BorderLayout());
+        rightHeadCell.setOpaque(false);
+        if (trailingRightHeader != null) {
+            JPanel rh = new JPanel(new BorderLayout(10, 0));
+            rh.setOpaque(false);
+            rh.add(new JLabel(lblR), BorderLayout.WEST);
+            rh.add(trailingRightHeader, BorderLayout.EAST);
+            rightHeadCell.add(rh, BorderLayout.CENTER);
+        } else {
+            rightHeadCell.add(new JLabel(lblR), BorderLayout.WEST);
+        }
+        headerRow.add(rightHeadCell);
+
+        JPanel dataRow = new JPanel(new GridLayout(1, 2, g, 0));
+        dataRow.setOpaque(false);
+        dataRow.add(sL);
+        dataRow.add(sR);
+
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setOpaque(false);
+        headerRow.setBorder(BorderFactory.createEmptyBorder(
+                LABEL_INSETS.top, LABEL_INSETS.left, LABEL_INSETS.bottom, LABEL_INSETS.right));
+        dataRow.setBorder(BorderFactory.createEmptyBorder(
+                INSETS.top, INSETS.left, INSETS.bottom, INSETS.right));
+        panel.add(headerRow, BorderLayout.NORTH);
+        panel.add(dataRow, BorderLayout.CENTER);
+        return panel;
+    }
+
+    /** メイン 6 列グリッドの 1 行ぶんに、内側パネル（ラベル直後にテキストが続く）を載せる */
+    private int placeFullWidthInner(JPanel parent, int y, JPanel innerRow) {
+        innerRow.setOpaque(false);
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = y;
+        gc.gridwidth = 6;
+        gc.weightx = 1.0;
+        gc.weighty = 0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.anchor = GridBagConstraints.PAGE_START;
+        gc.insets = INSETS;
+        parent.add(innerRow, gc);
+        return y + 1;
+    }
+
+    private static JPanel alignedLabelCell(String text) {
+        JLabel lb = new JLabel(text);
+        JPanel cell = new JPanel(new BorderLayout());
+        cell.setOpaque(false);
+        cell.add(lb, BorderLayout.WEST);
+        int w = LabelColumnMetrics.WIDTH_PX;
+        int h = lb.getPreferredSize().height;
+        Dimension d = new Dimension(w, h);
+        cell.setPreferredSize(d);
+        cell.setMinimumSize(d);
+        cell.setMaximumSize(d);
+        return cell;
+    }
+
+    /** ラベル | パス入力 | エクスプローラ（フォルダアイコン）— テキストはラベルに続けて左寄せ */
+    private int addFullWidthPathRow(JPanel p, int y, String labelText, JTextField tf) {
+        JButton openBtn = explorerIconButton(tf);
+        JPanel row = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.gridx = 0;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.fill = GridBagConstraints.NONE;
+        c.weightx = 0;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell(labelText), c);
+        c.gridx = 1;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(tf, c);
+        c.gridx = 2;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.insets = INSETS;
+        row.add(openBtn, c);
+        return placeFullWidthInner(p, y, row);
+    }
+
+    /** 移行前／移行後 DIFFフォルダ（フォルダボタンなし）。ラベル上・入力は左右ブロック */
+    private int addTwinDiffFolderColumns(JPanel p, int y) {
+        GridBagConstraints gc = new GridBagConstraints();
+        gc.weighty = 0;
+
+        gc.gridy = y;
+        gc.gridx = 0;
+        gc.gridwidth = 3;
+        gc.anchor = GridBagConstraints.LINE_START;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.weightx = 1.0;
+        gc.insets = LABEL_INSETS;
+        p.add(new JLabel("移行前 DIFFフォルダ"), gc);
+        gc.gridx = 3;
+        gc.insets = LABEL_INSETS;
+        p.add(new JLabel("移行後 DIFFフォルダ"), gc);
+
+        gc.gridy = y + 1;
+        gc.gridwidth = 3;
+        gc.gridx = 0;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.insets = INSETS;
+        p.add(tfBeforeDiffFolder, gc);
+        gc.gridx = 3;
+        gc.gridwidth = 3;
+        gc.weightx = 1.0;
+        p.add(tfAfterDiffFolder, gc);
+
+        gc.gridwidth = 1;
+        return y + 2;
+    }
+
+    /** ラベル | 入力のみ（WinMerge・機能名など） */
+    private int addFullWidthPlainFieldRow(JPanel p, int y, String labelText, JTextField tf) {
+        JPanel row = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.gridx = 0;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.fill = GridBagConstraints.NONE;
+        c.weightx = 0;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell(labelText), c);
+        c.gridx = 1;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(tf, c);
+        return placeFullWidthInner(p, y, row);
+    }
+
+    private JButton explorerIconButton(JTextField pathField) {
+        JButton btn = new JButton(folderIcon());
+        btn.setToolTipText("入力パスをエクスプローラで開く");
+        btn.setFocusPainted(false);
+        Icon ic = btn.getIcon();
+        if (ic != null && ic.getIconWidth() > 0) {
+            int pad = 4;
+            btn.setPreferredSize(new Dimension(ic.getIconWidth() + pad * 2, ic.getIconHeight() + pad * 2));
+        }
+        btn.addActionListener(e -> openEnteredPathInExplorer(pathField));
+        return btn;
+    }
+
+    private static Icon folderIcon() {
+        if (cachedFolderIcon == null) {
+            cachedFolderIcon = new SimpleFolderOutlineIcon(16, 16);
+        }
+        return cachedFolderIcon;
+    }
+
+    private void openEnteredPathInExplorer(JTextField pathField) {
+        String raw = pathField.getText().trim();
+        if (raw.isEmpty()) {
+            JOptionPane.showMessageDialog(this, optionPaneCopyablePlain("パスが入力されていません。"), "エクスプローラで開く",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        Path path = Paths.get(raw).normalize();
+        File file = path.toFile();
+        if (!file.exists()) {
+            JOptionPane.showMessageDialog(this, optionPaneCopyablePlain("パスが見つかりません:\n" + raw), "エクスプローラで開く",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        File folder = file.isDirectory() ? file : file.getParentFile();
+        if (folder == null || !folder.exists()) {
+            JOptionPane.showMessageDialog(this, optionPaneCopyablePlain("フォルダを開けません:\n" + raw), "エクスプローラで開く",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                Desktop.getDesktop().open(folder);
+            } else {
+                openFolderOsFallback(folder);
+            }
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this,
+                    optionPaneCopyablePlain("エクスプローラで開けませんでした:\n" + ex.getMessage()),
+                    "エクスプローラで開く",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private static void openFolderOsFallback(File folder) throws IOException {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) {
+            new ProcessBuilder("explorer.exe", folder.getAbsolutePath()).start();
+        } else if (os.contains("mac")) {
+            new ProcessBuilder("open", folder.getAbsolutePath()).start();
+        } else {
+            new ProcessBuilder("xdg-open", folder.getAbsolutePath()).start();
+        }
+    }
+
+    /** 機能名テキストの右側に抽出コンボ・抽出ボタン */
+    private int addFeatureNameRow(JPanel p, int y) {
+        JPanel extractTrailing = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        extractTrailing.setOpaque(false);
+        extractTrailing.add(comboExtractScript);
+        extractTrailing.add(btnExtract);
+
+        JPanel row = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.gridx = 0;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.fill = GridBagConstraints.NONE;
+        c.weightx = 0;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell("機能名"), c);
+        c.gridx = 1;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(tfFeatureName, c);
+        c.gridx = 2;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.insets = INSETS;
+        row.add(extractTrailing, c);
+        return placeFullWidthInner(p, y, row);
+    }
+
+    private static void pinButtonWidth(JButton btn, int widthPx) {
+        int h = btn.getPreferredSize().height;
+        Dimension d = new Dimension(widthPx, h);
+        btn.setPreferredSize(d);
+        btn.setMinimumSize(d);
+        btn.setMaximumSize(d);
+    }
+
+    /** ラベル | DIFFファイル名 | ファイルDIFF・フォルダDIFF */
+    private int addDiffFileNameRow(JPanel p, int y) {
+        JPanel row = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.gridx = 0;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.fill = GridBagConstraints.NONE;
+        c.weightx = 0;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell("DIFFファイル名"), c);
+        c.gridx = 1;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(comboDiffFileName, c);
+        c.gridx = 2;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.insets = INSETS;
+        row.add(diffActionsPanel, c);
+        return placeFullWidthInner(p, y, row);
+    }
+
+    private Map<String, Object> buildBinding() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("winMergePath", tfWinMerge.getText());
+
+        m.put("beforeProjectPath", tfBeforeProject.getText());
+        m.put("beforeCopyDestPath", tfBeforeCopyDest.getText());
+        m.put("beforeAdditionalFiles", taBeforeAdditional.getText());
+        m.put("beforeTargetFilePaths", PathGridTables.toBindingMultiline(tableBeforeTargets));
+        m.put("beforeCopyDestList", PathGridTables.toBindingMultiline(tableBeforeCopyList));
+        m.put("beforeDiffFolder", tfBeforeDiffFolder.getText());
+
+        m.put("afterProjectPath", tfAfterProject.getText());
+        m.put("afterCopyDestPath", tfAfterCopyDest.getText());
+        m.put("afterFeatureName", tfFeatureName.getText());
+        m.put("afterAdditionalFiles", taAfterAdditional.getText());
+        m.put("afterTargetFilePaths", PathGridTables.toBindingMultiline(tableAfterTargets));
+        m.put("afterCopyDestList", PathGridTables.toBindingMultiline(tableAfterCopyList));
+        m.put("afterDiffFolder", tfAfterDiffFolder.getText());
+        String diffName = currentDiffFileNameText();
+        m.put("diffFileName", diffName);
+        m.put("diffFileNameForFileDiff", diffName);
+        m.put("diffFileNameForFolderDiff", diffName);
+        m.put("diffOutputFolder", tfDiffOutputFolder.getText());
+        return m;
+    }
+
+    private void runExtractScriptAsync() {
+        if (!validateExtractRequiredInputs()) {
+            return;
+        }
+        String script = selectedExtractScriptFile();
+        if (script.isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    optionPaneCopyablePlain("抽出スクリプトを選択してください。"),
+                    "抽出",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        runScriptAsync(script);
+    }
+
+    /** 移行前／移行後プロジェクト・機能名が埋まっていること */
+    private boolean validateExtractRequiredInputs() {
+        List<String> missing = new ArrayList<>(3);
+        if (tfBeforeProject.getText().trim().isEmpty()) {
+            missing.add("移行前 プロジェクト");
+        }
+        if (tfAfterProject.getText().trim().isEmpty()) {
+            missing.add("移行後 プロジェクト");
+        }
+        if (tfFeatureName.getText().trim().isEmpty()) {
+            missing.add("機能名");
+        }
+        if (missing.isEmpty()) {
+            return true;
+        }
+        JOptionPane.showMessageDialog(this,
+                optionPaneCopyablePlain("抽出には次の入力が必要です。\n\n• " + String.join("\n• ", missing)),
+                "抽出",
+                JOptionPane.WARNING_MESSAGE);
+        return false;
+    }
+
+    private void runCopyScriptAsync() {
+        if (!validateCopyRequiredInputs()) {
+            return;
+        }
+        runScriptAsync("copy.groovy");
+    }
+
+    /** 移行前／移行後コピー先が埋まっていること */
+    private boolean validateCopyRequiredInputs() {
+        List<String> missing = new ArrayList<>(2);
+        if (tfBeforeCopyDest.getText().trim().isEmpty()) {
+            missing.add("移行前 コピー先");
+        }
+        if (tfAfterCopyDest.getText().trim().isEmpty()) {
+            missing.add("移行後 コピー先");
+        }
+        if (missing.isEmpty()) {
+            return true;
+        }
+        JOptionPane.showMessageDialog(this,
+                optionPaneCopyablePlain("コピーには次の入力が必要です。\n\n• " + String.join("\n• ", missing)),
+                "コピー",
+                JOptionPane.WARNING_MESSAGE);
+        return false;
+    }
+
+    private void runScriptAsync(String scriptFileName) {
+        Map<String, Object> binding = buildBinding();
+        new SwingWorker<GroovyScriptRunner.RunOutcome, Void>() {
+            @Override
+            protected GroovyScriptRunner.RunOutcome doInBackground() throws Exception {
+                return groovyRunner.runScriptCapturingStdout(scriptFileName, binding);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    GroovyScriptRunner.RunOutcome out = get();
+                    String captured = out.getStdout();
+                    taLog.append("--- ");
+                    taLog.append(scriptFileName);
+                    taLog.append(" ---\n");
+                    if (!captured.isEmpty()) {
+                        taLog.append(captured);
+                        if (!captured.endsWith("\n")) {
+                            taLog.append("\n");
+                        }
+                    }
+                    taLog.setCaretPosition(taLog.getDocument().getLength());
+
+                    Object result = out.getReturnValue();
+                    if (result != null && !(result instanceof Void)) {
+                        JOptionPane.showMessageDialog(MigrationDiffToolFrame.this,
+                                optionPaneCopyablePlain(String.valueOf(result)),
+                                scriptFileName,
+                                JOptionPane.INFORMATION_MESSAGE);
+                    }
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(MigrationDiffToolFrame.this,
+                            optionPaneCopyableMonospaceScroll(stackTrace(ex)),
+                            scriptFileName + " — エラー",
+                            JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    private static String stackTrace(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        return sw.toString();
+    }
+
+    /** 文字列を選択してコピーできる（折り返し）。長いときはスクロール付き */
+    private static JComponent optionPaneCopyablePlain(String message) {
+        JTextArea ta = new JTextArea(message);
+        ta.setEditable(false);
+        ta.setOpaque(false);
+        ta.setLineWrap(true);
+        ta.setWrapStyleWord(true);
+        ta.setColumns(56);
+        int lines = message.split("\n", -1).length;
+        if (lines > 14 || message.length() > 900) {
+            ta.setRows(14);
+            JScrollPane sp = new JScrollPane(ta);
+            sp.setPreferredSize(new Dimension(520, 280));
+            sp.setBorder(null);
+            return sp;
+        }
+        return ta;
+    }
+
+    /** スタックトレース等：等幅・横スクロール可で選択コピーしやすく */
+    private static JScrollPane optionPaneCopyableMonospaceScroll(String message) {
+        JTextArea ta = new JTextArea(message);
+        ta.setEditable(false);
+        ta.setOpaque(false);
+        ta.setLineWrap(false);
+        Font mf = UIManager.getFont("monospaced.font");
+        if (mf != null) {
+            ta.setFont(mf);
+        }
+        JScrollPane sp = new JScrollPane(ta);
+        sp.setPreferredSize(new Dimension(720, 380));
+        sp.setBorder(null);
+        return sp;
+    }
+}

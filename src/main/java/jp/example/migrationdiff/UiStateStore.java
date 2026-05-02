@@ -1,0 +1,78 @@
+package jp.example.migrationdiff;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Properties;
+
+/**
+ * {@code ~/migration-diff-tools/ui-state.xml} にテキスト入力を保持（UTF-8 XML Properties）。
+ */
+public final class UiStateStore {
+
+    private static final String DIR_NAME = "migration-diff-tools";
+    private static final String FILE_NAME = "ui-state.xml";
+
+    public static final String K_BEFORE_PROJECT = "before.projectPath";
+    public static final String K_BEFORE_COPY_DEST = "before.copyDestPath";
+    public static final String K_BEFORE_ADDITIONAL = "before.additionalFiles";
+    public static final String K_BEFORE_TARGETS = "before.targetFilePaths";
+    public static final String K_BEFORE_COPY_LIST = "before.copyDestList";
+    public static final String K_BEFORE_DIFF_FOLDER = "before.diffFolder";
+
+    public static final String K_AFTER_PROJECT = "after.projectPath";
+    public static final String K_AFTER_COPY_DEST = "after.copyDestPath";
+    public static final String K_AFTER_FEATURE = "after.featureName";
+    public static final String K_AFTER_ADDITIONAL = "after.additionalFiles";
+    public static final String K_AFTER_TARGETS = "after.targetFilePaths";
+    public static final String K_AFTER_COPY_LIST = "after.copyDestList";
+    public static final String K_AFTER_DIFF_FOLDER = "after.diffFolder";
+
+    public static final String K_WINMERGE_PATH = "winMerge.path";
+    public static final String K_DIFF_OUTPUT_FOLDER = "diff.outputFolder";
+    public static final String K_DIFF_FILE_NAME = "diff.fileName";
+
+    /** 抽出で実行する Groovy ファイル名（例: extract.groovy） */
+    public static final String K_EXTRACT_SCRIPT = "extract.scriptFile";
+
+    /** 対象ファイル名エリアと対象パス／コピー一覧ブロックの分割 */
+    public static final String K_SPLIT_NAMES_TARGET_PATHS = "ui.split.namesTargetPathsProportion";
+    /** {@link javax.swing.JSplitPane#setDividerLocation(double)} 用（0〜1、対象パス／コピー先の分割） */
+    public static final String K_SPLIT_TARGETS_COPY = "ui.split.targetsCopyProportion";
+    /** メインフォームとログペインの分割 */
+    public static final String K_SPLIT_MAIN_LOG = "ui.split.mainLogProportion";
+
+    private UiStateStore() {}
+
+    public static Path stateDirectory() {
+        return Paths.get(System.getProperty("user.home"), DIR_NAME);
+    }
+
+    public static Path stateFile() {
+        return stateDirectory().resolve(FILE_NAME);
+    }
+
+    public static Properties load() throws IOException {
+        Properties p = new Properties();
+        Path f = stateFile();
+        if (!Files.isRegularFile(f)) {
+            return p;
+        }
+        try (InputStream in = Files.newInputStream(f)) {
+            p.loadFromXML(in);
+        }
+        return p;
+    }
+
+    public static void save(Properties props) throws IOException {
+        Path dir = stateDirectory();
+        Files.createDirectories(dir);
+        Path f = stateFile();
+        try (OutputStream os = Files.newOutputStream(f)) {
+            props.storeToXML(os, "migration-diff-tools UI state", "UTF-8");
+        }
+    }
+}
