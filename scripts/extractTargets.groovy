@@ -1,5 +1,5 @@
 /**
- * 「対象ファイル抽出」ボタンから実行されます。
+ * 「収集」ボタンから実行されます。
  * UI の値はそのまま変数としてバインドされています（例: afterFeatureName, afterProjectPath）。
  *
  * 実装のヒント:
@@ -9,5 +9,7 @@
 
 println "[extractTargets] 機能名=${afterFeatureName ?: ''}"
 println "  afterProjectPath=${afterProjectPath ?: ''}"
+println "  beforeProjectPathIndexFile=${beforeProjectPathIndexFile ?: ''}"
+println "  afterProjectPathIndexFile=${afterProjectPathIndexFile ?: ''}"
 
 null

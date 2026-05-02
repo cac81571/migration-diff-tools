@@ -15,6 +15,7 @@ import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JSplitPane;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.UIManager;
@@ -48,7 +49,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.Callable;
 
 public class MigrationDiffToolFrame extends JFrame {
 
@@ -112,13 +115,13 @@ public class MigrationDiffToolFrame extends JFrame {
 
     private static Icon cachedFolderIcon;
 
-    /** 対象パス／コピー先グリッドの縮小下限（ウィンドウリサイズ時） */
+    /** コピー元／コピー先パスグリッドの縮小下限（ウィンドウリサイズ時） */
     private static final Dimension PATH_GRID_SCROLL_MIN = new Dimension(80, 96);
     /** 移行前／移行後ブロックの間隔（{@link GridLayout} の hgap） */
     private static final int TWIN_GRID_COLUMN_GAP_PX = 8;
-    /** 対象パス／コピー先 {@link JSplitPane} の行：前後セルとの縦すき */
+    /** コピー元／コピー先パス {@link JSplitPane} の行：前後セルとの縦すき */
     private static final Insets PATH_TABLES_SPLIT_ROW_INSETS = new Insets(6, 3, 6, 3);
-    /** 分割のすぐ上（対象パスグリッド下）・下（コピーボタン上）の余白 */
+    /** 分割のすぐ上（コピー元パスグリッド下）・下（コピーボタン上）の余白 */
     private static final int PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER = 6;
     private static final int PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP = 6;
 
@@ -150,12 +153,17 @@ public class MigrationDiffToolFrame extends JFrame {
                     "移行前 コピー先",
                     "移行後 コピー先",
                     "機能名",
-                    "対象ファイル名",
+                    "移行前 対象パス",
+                    "移行後 対象パス",
+                    "移行前 コピー元パス",
+                    "移行後 コピー元パス",
+                    "移行前 コピー先パス",
+                    "移行後 コピー先パス",
                     "WinMergeパス",
                     "DIFF出力フォルダ",
                     "DIFFファイル名",
-                    "移行前 DIFFフォルダ",
-                    "移行後 DIFFフォルダ",
+                    "移行前 DIFF対象パス",
+                    "移行後 DIFF対象パス",
             };
             for (String s : samples) {
                 probe.setText(s);
@@ -193,7 +201,7 @@ public class MigrationDiffToolFrame extends JFrame {
     private final JComboBox<String> comboExtractScript;
 
     private final JButton btnExtract = new JButton("抽出");
-    /** 移行後 対象ファイルパス行の右側（収集スクリプト） */
+    /** 移行後 コピー元パス行の右側（収集スクリプト） */
     private final JButton btnCollect = new JButton("収集");
     private final JButton btnCopy = new JButton("コピー");
     private final JButton btnFileDiff = new JButton("ファイルDIFF");
@@ -202,9 +210,9 @@ public class MigrationDiffToolFrame extends JFrame {
     private final JPanel diffActionsPanel = new JPanel(new BorderLayout());
     private final JPanel diffButtonPair = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
 
-    /** 対象ファイル名と対象パス／コピー一覧ブロックの縦分割 */
+    /** 対象パス（テキスト）とコピー元／コピー先パスグリッドブロックの縦分割 */
     private JSplitPane namesTargetPathsSplit;
-    /** 対象ファイルパス／コピー一覧の縦分割 */
+    /** コピー元パス／コピー先パスグリッドの縦分割 */
     private JSplitPane pathTablesSplit;
     /** メインフォーム／ログの縦分割 */
     private JSplitPane mainLogSplit;
@@ -220,7 +228,7 @@ public class MigrationDiffToolFrame extends JFrame {
     public MigrationDiffToolFrame() {
         super("マイグレーションDIFFツール");
         setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
-        setMinimumSize(new Dimension(980, 720));
+        setMinimumSize(new Dimension(1300, 800));
 
         groovyRunner = new GroovyScriptRunner(GroovyScriptRunner.resolveScriptsDirectory());
 
@@ -240,9 +248,10 @@ public class MigrationDiffToolFrame extends JFrame {
             extractScriptModel.addElement(name);
         }
         comboExtractScript = new JComboBox<>(extractScriptModel);
-        comboExtractScript.setPrototypeDisplayValue("extractTargets.groovy");
+        comboExtractScript.setEditable(true);
+        comboExtractScript.setPrototypeDisplayValue("C:\\work\\migration-diff-tools\\scripts\\extract.groovy");
         comboExtractScript.setToolTipText(
-                "実行する抽出スクリプト（~/migration-diff-tools/extract-scripts.properties で候補を変更）");
+                "実行する抽出スクリプト（フルパス可。相対指定時は scripts フォルダ基準）");
 
         taBeforeAdditional.setLineWrap(true);
         taAfterAdditional.setLineWrap(true);
@@ -412,9 +421,17 @@ public class MigrationDiffToolFrame extends JFrame {
         } else if (model.getSize() > 0) {
             comboExtractScript.setSelectedIndex(0);
         }
+        Component ec = comboExtractScript.getEditor().getEditorComponent();
+        if (ec instanceof JTextField tf) {
+            tf.setText(use);
+        }
     }
 
     private String selectedExtractScriptFile() {
+        Component ec = comboExtractScript.getEditor().getEditorComponent();
+        if (ec instanceof JTextField tf) {
+            return tf.getText().trim();
+        }
         Object o = comboExtractScript.getSelectedItem();
         return o == null ? "" : o.toString().trim();
     }
@@ -506,17 +523,15 @@ public class MigrationDiffToolFrame extends JFrame {
     }
 
     /**
-     * 移行前／移行後のプロジェクト・コピー先は全幅で縦並び。その下から従来どおり左右 2 ブロック。
-     * 抽出・コピーは {@code gridwidth = 6}。
+     * 移行前／移行後ともに「プロジェクト | コピー先」を同一行に配置。
+     * その下に機能名・抽出スクリプト・対象パス群を並べる。
      */
     private JPanel buildMainGrid() {
         JPanel p = new JPanel(new GridBagLayout());
         int y = 0;
 
-        y = addFullWidthPathRow(p, y, "移行前 プロジェクト", tfBeforeProject);
-        y = addFullWidthPathRow(p, y, "移行後 プロジェクト", tfAfterProject);
-        y = addFullWidthPathRow(p, y, "移行前 コピー先", tfBeforeCopyDest);
-        y = addFullWidthPathRow(p, y, "移行後 コピー先", tfAfterCopyDest);
+        y = addProjectAndCopyDestRow(p, y, "移行前 プロジェクト", tfBeforeProject, "移行前 コピー先", tfBeforeCopyDest);
+        y = addProjectAndCopyDestRow(p, y, "移行後 プロジェクト", tfAfterProject, "移行後 コピー先", tfAfterCopyDest);
         y = addFeatureNameRow(p, y);
         y = addNamesAndPathsSplitRow(p, y);
         y = addTwinDiffFolderColumns(p, y);
@@ -526,7 +541,56 @@ public class MigrationDiffToolFrame extends JFrame {
         return p;
     }
 
-    /** 対象ファイル名（テキスト）と、その下の対象パス／コピー一覧 {@link JSplitPane} を縦分割 */
+    /** 「プロジェクト」「コピー先」を同一行に配置（各入力右端にフォルダボタン） */
+    private int addProjectAndCopyDestRow(JPanel p, int y,
+            String leftLabel, JTextField leftField,
+            String rightLabel, JTextField rightField) {
+        JPanel row = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = 0;
+        c.insets = INSETS;
+
+        c.gridx = 0;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell(leftLabel), c);
+
+        c.gridx = 1;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(leftField, c);
+
+        c.gridx = 2;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.insets = INSETS;
+        row.add(explorerIconButton(leftField), c);
+
+        c.gridx = 3;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell(rightLabel), c);
+
+        c.gridx = 4;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(rightField, c);
+
+        c.gridx = 5;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.insets = INSETS;
+        row.add(explorerIconButton(rightField), c);
+
+        return placeFullWidthInner(p, y, row);
+    }
+
+    /** 対象パス（テキスト）と、その下のコピー元／コピー先パス {@link JSplitPane} を縦分割 */
     private int addNamesAndPathsSplitRow(JPanel p, int y) {
         JPanel namesPanel = buildTwinTargetFileNamePanel();
         namesPanel.setMinimumSize(new Dimension(0, 88));
@@ -566,10 +630,10 @@ public class MigrationDiffToolFrame extends JFrame {
         gc.weightx = 1.0;
         gc.weighty = 0;
         gc.insets = LABEL_INSETS;
-        panel.add(new JLabel("対象ファイル名"), gc);
+        panel.add(new JLabel("移行前 対象パス"), gc);
         gc.gridx = 3;
         gc.gridwidth = 3;
-        panel.add(new JLabel("対象ファイル名"), gc);
+        panel.add(new JLabel("移行後 対象パス"), gc);
 
         gc.gridy = 1;
         gc.gridx = 0;
@@ -585,20 +649,20 @@ public class MigrationDiffToolFrame extends JFrame {
         return panel;
     }
 
-    /** 対象パス〜コピー一覧を縦 {@link JSplitPane} で分割（{@link #pathTablesSplit} を設定） */
+    /** コピー元パス〜コピー先パスを縦 {@link JSplitPane} で分割（{@link #pathTablesSplit} を設定） */
     private JSplitPane buildPathTablesSplitPane() {
         JPanel upper = new JPanel(new BorderLayout());
         JPanel targetsPanel = createTwinPathGridPanel(
-                "移行前 対象ファイルパス", tableBeforeTargets,
-                "移行後 対象ファイルパス", tableAfterTargets,
+                "移行前 コピー元パス", tableBeforeTargets,
+                "移行後 コピー元パス", tableAfterTargets,
                 btnCollect);
         targetsPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER, 0));
         upper.add(targetsPanel, BorderLayout.CENTER);
 
         JPanel lower = new JPanel(new BorderLayout());
         JPanel copyPanel = createTwinPathGridPanel(
-                "移行前 コピー一覧", tableBeforeCopyList,
-                "移行後 コピー一覧", tableAfterCopyList,
+                "移行前 コピー先パス", tableBeforeCopyList,
+                "移行後 コピー先パス", tableAfterCopyList,
                 btnCopy);
         copyPanel.setBorder(BorderFactory.createEmptyBorder(PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP, 0, 0, 0));
         lower.add(copyPanel, BorderLayout.CENTER);
@@ -612,10 +676,6 @@ public class MigrationDiffToolFrame extends JFrame {
         pathTablesSplit.setOneTouchExpandable(true);
         pathTablesSplit.setBorder(null);
         return pathTablesSplit;
-    }
-
-    private JPanel createTwinPathGridPanel(String lblL, JTable tblL, String lblR, JTable tblR) {
-        return createTwinPathGridPanel(lblL, tblL, lblR, tblR, null);
     }
 
     /**
@@ -683,9 +743,10 @@ public class MigrationDiffToolFrame extends JFrame {
 
     private static JPanel alignedLabelCell(String text) {
         JLabel lb = new JLabel(text);
+        lb.setHorizontalAlignment(SwingConstants.RIGHT);
         JPanel cell = new JPanel(new BorderLayout());
         cell.setOpaque(false);
-        cell.add(lb, BorderLayout.WEST);
+        cell.add(lb, BorderLayout.CENTER);
         int w = LabelColumnMetrics.WIDTH_PX;
         int h = lb.getPreferredSize().height;
         Dimension d = new Dimension(w, h);
@@ -720,7 +781,7 @@ public class MigrationDiffToolFrame extends JFrame {
         return placeFullWidthInner(p, y, row);
     }
 
-    /** 移行前／移行後 DIFFフォルダ（フォルダボタンなし）。ラベル上・入力は左右ブロック */
+    /** 移行前／移行後 DIFF対象パス（フォルダボタンなし）。ラベル上・入力は左右ブロック */
     private int addTwinDiffFolderColumns(JPanel p, int y) {
         GridBagConstraints gc = new GridBagConstraints();
         gc.weighty = 0;
@@ -732,10 +793,10 @@ public class MigrationDiffToolFrame extends JFrame {
         gc.fill = GridBagConstraints.HORIZONTAL;
         gc.weightx = 1.0;
         gc.insets = LABEL_INSETS;
-        p.add(new JLabel("移行前 DIFFフォルダ"), gc);
+        p.add(new JLabel("移行前 DIFF対象パス"), gc);
         gc.gridx = 3;
         gc.insets = LABEL_INSETS;
-        p.add(new JLabel("移行後 DIFFフォルダ"), gc);
+        p.add(new JLabel("移行後 DIFF対象パス"), gc);
 
         gc.gridy = y + 1;
         gc.gridwidth = 3;
@@ -837,12 +898,31 @@ public class MigrationDiffToolFrame extends JFrame {
         }
     }
 
-    /** 機能名テキストの右側に抽出コンボ・抽出ボタン */
+    /** 機能名の右側に「抽出処理用 Groovy」コンボと抽出ボタンを配置 */
     private int addFeatureNameRow(JPanel p, int y) {
-        JPanel extractTrailing = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        JPanel extractLeft = new JPanel(new GridBagLayout());
+        extractLeft.setOpaque(false);
+        GridBagConstraints ec = new GridBagConstraints();
+        ec.gridy = 0;
+        ec.gridx = 0;
+        ec.weightx = 0;
+        ec.fill = GridBagConstraints.NONE;
+        ec.anchor = GridBagConstraints.LINE_START;
+        ec.insets = new Insets(0, 0, 0, 8);
+        extractLeft.add(new JLabel("抽出処理用 Groovy"), ec);
+        ec.gridx = 1;
+        ec.weightx = 1.0;
+        ec.fill = GridBagConstraints.HORIZONTAL;
+        ec.insets = new Insets(0, 0, 0, 0);
+        extractLeft.add(comboExtractScript, ec);
+        JPanel extractTrailing = new JPanel(new BorderLayout());
         extractTrailing.setOpaque(false);
-        extractTrailing.add(comboExtractScript);
-        extractTrailing.add(btnExtract);
+        extractTrailing.add(extractLeft, BorderLayout.CENTER);
+        JPanel extractBtnWrap = new JPanel(new BorderLayout());
+        extractBtnWrap.setOpaque(false);
+        extractBtnWrap.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 0));
+        extractBtnWrap.add(btnExtract, BorderLayout.CENTER);
+        extractTrailing.add(extractBtnWrap, BorderLayout.EAST);
 
         JPanel row = new JPanel(new GridBagLayout());
         GridBagConstraints c = new GridBagConstraints();
@@ -854,13 +934,15 @@ public class MigrationDiffToolFrame extends JFrame {
         c.insets = LABEL_INSETS;
         row.add(alignedLabelCell("機能名"), c);
         c.gridx = 1;
-        c.weightx = 1.0;
+        c.weightx = 0;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.insets = INSETS;
+        tfFeatureName.setPreferredSize(new Dimension(220, tfFeatureName.getPreferredSize().height));
+        tfFeatureName.setMinimumSize(new Dimension(180, tfFeatureName.getPreferredSize().height));
         row.add(tfFeatureName, c);
         c.gridx = 2;
-        c.weightx = 0;
-        c.fill = GridBagConstraints.NONE;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
         c.anchor = GridBagConstraints.LINE_START;
         c.insets = INSETS;
         row.add(extractTrailing, c);
@@ -938,7 +1020,19 @@ public class MigrationDiffToolFrame extends JFrame {
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
-        runScriptAsync(script);
+        final Map<String, Object> binding = buildBinding();
+        scheduleScriptUiFinish(script, () -> {
+            String bp = Objects.toString(binding.get("beforeProjectPath"), "").trim();
+            String ap = Objects.toString(binding.get("afterProjectPath"), "").trim();
+            Path beforeRoot = Paths.get(bp).normalize().toAbsolutePath();
+            Path afterRoot = Paths.get(ap).normalize().toAbsolutePath();
+            Path beforeIdx = ProjectPathIndex.writeRecursiveFilePaths(beforeRoot);
+            Path afterIdx = ProjectPathIndex.writeRecursiveFilePaths(afterRoot);
+            binding.put("beforeProjectPathIndexFile", beforeIdx.toString());
+            binding.put("afterProjectPathIndexFile", afterIdx.toString());
+            binding.put("extractUi", new ExtractUiBridge(taBeforeAdditional));
+            return groovyRunner.runScriptCapturingStdout(script, binding);
+        });
     }
 
     /** 移行前／移行後プロジェクト・機能名が埋まっていること */
@@ -990,11 +1084,17 @@ public class MigrationDiffToolFrame extends JFrame {
     }
 
     private void runScriptAsync(String scriptFileName) {
-        Map<String, Object> binding = buildBinding();
+        final Map<String, Object> binding = buildBinding();
+        scheduleScriptUiFinish(scriptFileName,
+                () -> groovyRunner.runScriptCapturingStdout(scriptFileName, binding));
+    }
+
+    private void scheduleScriptUiFinish(String scriptFileName,
+            Callable<GroovyScriptRunner.RunOutcome> task) {
         new SwingWorker<GroovyScriptRunner.RunOutcome, Void>() {
             @Override
             protected GroovyScriptRunner.RunOutcome doInBackground() throws Exception {
-                return groovyRunner.runScriptCapturingStdout(scriptFileName, binding);
+                return task.call();
             }
 
             @Override

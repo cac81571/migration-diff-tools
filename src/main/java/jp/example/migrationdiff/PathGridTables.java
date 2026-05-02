@@ -7,9 +7,10 @@ import javax.swing.ListSelectionModel;
 import javax.swing.table.DefaultTableModel;
 import java.awt.Dimension;
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.StringJoiner;
 
-/** 対象ファイルパス／コピー一覧用の単列パスグリッド */
+/** コピー元パス／コピー先パス用の単列パスグリッド */
 public final class PathGridTables {
 
     private PathGridTables() {}
@@ -107,6 +108,29 @@ public final class PathGridTables {
             }
         }
         return sj.toString();
+    }
+
+    /** 相対パスを 1 行追加（スラッシュ正規化）。既に同一パスがあれば何もしない。末尾の空行があればそこを再利用 */
+    public static void appendRelativePathIfAbsent(JTable table, String relativePath) {
+        String rel = Objects.requireNonNull(relativePath, "relativePath").trim().replace('\\', '/');
+        if (rel.isEmpty()) {
+            return;
+        }
+        DefaultTableModel m = model(table);
+        for (int i = 0; i < m.getRowCount(); i++) {
+            String cell = Objects.toString(m.getValueAt(i, 0), "").trim().replace('\\', '/');
+            if (rel.equalsIgnoreCase(cell)) {
+                return;
+            }
+        }
+        int n = m.getRowCount();
+        if (n > 0 && Objects.toString(m.getValueAt(n - 1, 0), "").trim().isEmpty()) {
+            m.setValueAt(rel, n - 1, 0);
+            m.addRow(new Object[]{""});
+            return;
+        }
+        m.addRow(new Object[]{rel});
+        m.addRow(new Object[]{""});
     }
 
     public static void fillFromStoredMultiline(JTable table, String text) {

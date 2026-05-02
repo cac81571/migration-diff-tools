@@ -38,9 +38,9 @@ public final class UiStateStore {
     /** 抽出で実行する Groovy ファイル名（例: extract.groovy） */
     public static final String K_EXTRACT_SCRIPT = "extract.scriptFile";
 
-    /** 対象ファイル名エリアと対象パス／コピー一覧ブロックの分割 */
+    /** 対象パス（テキスト）エリアとコピー元／コピー先パスグリッドブロックの分割 */
     public static final String K_SPLIT_NAMES_TARGET_PATHS = "ui.split.namesTargetPathsProportion";
-    /** {@link javax.swing.JSplitPane#setDividerLocation(double)} 用（0〜1、対象パス／コピー先の分割） */
+    /** {@link javax.swing.JSplitPane#setDividerLocation(double)} 用（0〜1、コピー元／コピー先パスの分割） */
     public static final String K_SPLIT_TARGETS_COPY = "ui.split.targetsCopyProportion";
     /** メインフォームとログペインの分割 */
     public static final String K_SPLIT_MAIN_LOG = "ui.split.mainLogProportion";
