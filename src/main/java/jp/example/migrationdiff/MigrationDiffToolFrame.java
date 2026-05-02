@@ -1030,7 +1030,7 @@ public class MigrationDiffToolFrame extends JFrame {
             Path afterIdx = ProjectPathIndex.writeRecursiveFilePaths(afterRoot);
             binding.put("beforeProjectPathIndexFile", beforeIdx.toString());
             binding.put("afterProjectPathIndexFile", afterIdx.toString());
-            binding.put("extractUi", new ExtractUiBridge(taBeforeAdditional));
+            binding.put("extractUi", new ExtractUiBridge(taBeforeAdditional, taAfterAdditional));
             return groovyRunner.runScriptCapturingStdout(script, binding);
         });
     }

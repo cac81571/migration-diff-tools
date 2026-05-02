@@ -92,6 +92,7 @@ List<String> indexLines = Files.readAllLines(indexPath, StandardCharsets.UTF_8).
 
 
 
+// 移行前: Esam<機能名>-pages.xml を特定
 String pagesFileName = "Esam${feature}-pages.xml"
 
 String pagesAbs = indexLines.find { line ->
@@ -132,6 +133,7 @@ println "[extract][移行前] pages.xml を対象パスに追記（相対）: ${
 
 
 
+// 移行前: pages.xml 内の view-id から xhtml を抽出して追記
 String pagesText = pagesPath.toFile().getText('UTF-8')
 
 def viewIds = new LinkedHashSet()
@@ -222,6 +224,7 @@ for (String vidRaw : xhtmlIds) {
 
 }
 
+// 移行前: execute / from-action から action 名を抽出して Java を追記
 def actionNames = new LinkedHashSet()
 def actionPattern = ~/(?:execute|from-action)\s*=\s*"\s*#\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*}"/
 def actionMatcher = (pagesText =~ actionPattern)
@@ -262,6 +265,98 @@ for (String actionName : actionNames) {
             println "[extract][移行前] action を対象パスに追記（相対）: ${relAction}"
         } else {
             println "[extract][移行前] action Java はパス一覧に未ヒット: ${actionJavaName}"
+        }
+    }
+}
+
+// 移行後: Esam<機能名>.faces-config.xml を特定
+Path afterProjectRoot = Paths.get((afterProjectPath ?: '').trim()).normalize().toAbsolutePath()
+if (!Files.isDirectory(afterProjectRoot)) {
+    throw new IllegalStateException("移行後プロジェクトがフォルダではありません: ${afterProjectRoot}")
+}
+
+Path afterIndexPath = Paths.get((afterProjectPathIndexFile ?: '').trim())
+if (!Files.isRegularFile(afterIndexPath)) {
+    throw new IllegalStateException("移行後パス一覧がありません: ${afterIndexPath}")
+}
+
+List<String> afterIndexLines = Files.readAllLines(afterIndexPath, StandardCharsets.UTF_8).collect { it.trim() }.findAll { !it.isEmpty() }
+def findAbsByFileName = { List<String> lines, String fileName ->
+    lines.find { line ->
+        try {
+            String base = Paths.get(line).fileName.toString()
+            return base.equalsIgnoreCase(fileName)
+        } catch (ignored) {
+            return false
+        }
+    }
+}
+
+String afterFacesFileName = "Esam${feature}.faces-config.xml"
+String afterFacesAbs = findAbsByFileName(afterIndexLines, afterFacesFileName)
+if (afterFacesAbs == null) {
+    println "[extract][移行後] パス一覧に未ヒット: ${afterFacesFileName}"
+} else {
+    Path facesPath = Paths.get(afterFacesAbs).normalize()
+    String relFaces = normSlashes(afterProjectRoot.relativize(facesPath).toString())
+    extractUiBridge.appendAfterAdditionalRelative(relFaces)
+    println "[extract][移行後] faces-config を対象パスに追記（相対）: ${relFaces}"
+
+    // 移行後: faces-config の from/to-view-id から xhtml を抽出して追記
+    String facesText = facesPath.toFile().getText('UTF-8')
+    def afterViewIds = new LinkedHashSet()
+    def viewIdMatcher = (facesText =~ /<(?:from-view-id|to-view-id)>\s*(.*?)\s*<\/(?:from-view-id|to-view-id)>/)
+    while (viewIdMatcher.find()) {
+        String viewRaw = viewIdMatcher.group(1)?.trim()
+        if (viewRaw && viewRaw.toLowerCase().endsWith('.xhtml')) {
+            String key = normKey(viewRaw)
+            if (key) {
+                afterViewIds.add(key)
+            }
+        }
+    }
+    println "[extract][移行後] faces-config から xhtml view-id ${afterViewIds.size()} 件（重複除去後）"
+    for (String key : afterViewIds) {
+        String xhtmlAbs = afterIndexLines.find { line ->
+            try {
+                Path abs = Paths.get(line).normalize()
+                String rel = normSlashes(afterProjectRoot.relativize(abs).toString())
+                return rel.equalsIgnoreCase(key) || rel.endsWith('/' + key)
+            } catch (ignored) {
+                return false
+            }
+        }
+        if (xhtmlAbs != null) {
+            Path xhtmlPath = Paths.get(xhtmlAbs).normalize()
+            String relXhtml = normSlashes(afterProjectRoot.relativize(xhtmlPath).toString())
+            extractUiBridge.appendAfterAdditionalRelative(relXhtml)
+            println "[extract][移行後] xhtml を対象パスに追記（相対）: ${relXhtml}"
+        } else {
+            println "[extract][移行後] xhtml はパス一覧に未ヒット: ${key}"
+        }
+    }
+
+    // 移行後: faces-config の from-action から Bean 名を抽出して Java を追記
+    def beanNames = new LinkedHashSet()
+    def fromActionMatcher = (facesText =~ /<from-action>\s*#\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*}\s*<\/from-action>/)
+    while (fromActionMatcher.find()) {
+        String bean = fromActionMatcher.group(1)?.trim()
+        if (bean) {
+            beanNames.add(bean)
+        }
+    }
+    println "[extract][移行後] faces-config から Bean 名 ${beanNames.size()} 件（重複除去後）"
+
+    for (String beanName : beanNames) {
+        String beanJava = "${capitalizeFirst(beanName)}.java"
+        String beanAbs = findAbsByFileName(afterIndexLines, beanJava)
+        if (beanAbs != null) {
+            Path beanPath = Paths.get(beanAbs).normalize()
+            String relBean = normSlashes(afterProjectRoot.relativize(beanPath).toString())
+            extractUiBridge.appendAfterAdditionalRelative(relBean)
+            println "[extract][移行後] Bean を対象パスに追記（相対）: ${relBean}"
+        } else {
+            println "[extract][移行後] Bean Java はパス一覧に未ヒット: ${beanJava}"
         }
     }
 }
