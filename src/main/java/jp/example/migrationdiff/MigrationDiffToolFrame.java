@@ -190,6 +190,11 @@ public class MigrationDiffToolFrame extends JFrame {
     private final JTextArea taAfterAdditional = new JTextArea(4, 28);
     private final JTable tableAfterTargets = PathGridTables.newTable();
     private final JTable tableAfterCopyList = PathGridTables.newTable();
+    /** コピー先グリッドのファイル名列フィルタ（移行前／移行後） */
+    private final PlaceholderTextField tfCopyDestFilterBefore =
+            new PlaceholderTextField(0, "ファイル名で絞り込み");
+    private final PlaceholderTextField tfCopyDestFilterAfter =
+            new PlaceholderTextField(0, "ファイル名で絞り込み");
     private final JTextField tfAfterDiffFolder = new JTextField();
     /** ファイルDIFF／フォルダDIFF で共通利用（候補は {@link DiffFileNameConfig}） */
     private final DiffFileNameConfig diffFileNameConfig;
@@ -199,6 +204,8 @@ public class MigrationDiffToolFrame extends JFrame {
 
     /** 「抽出」で実行するスクリプト候補（{@link ExtractScriptConfig}） */
     private final ExtractScriptConfig extractScriptConfig;
+    /** コピー先一覧下のフィルタプリセットボタン（{@link CopyDestFilterPresetConfig}） */
+    private final CopyDestFilterPresetConfig copyDestFilterPresetConfig;
     private final JComboBox<String> comboExtractScript;
 
     private final JButton btnExtract = new JButton("抽出");
@@ -244,6 +251,8 @@ public class MigrationDiffToolFrame extends JFrame {
 
         extractScriptConfig = ExtractScriptConfig.load(
                 UiStateStore.stateDirectory().resolve(ExtractScriptConfig.FILE_NAME));
+        copyDestFilterPresetConfig = CopyDestFilterPresetConfig.load(
+                UiStateStore.stateDirectory().resolve(CopyDestFilterPresetConfig.FILE_NAME));
         DefaultComboBoxModel<String> extractScriptModel = new DefaultComboBoxModel<>();
         for (String name : extractScriptConfig.getChoices()) {
             extractScriptModel.addElement(name);
@@ -265,6 +274,12 @@ public class MigrationDiffToolFrame extends JFrame {
         PathGridTables.attachOpenOnDoubleClick(tableBeforeCopyList, () -> absoluteRootOrNull(tfBeforeCopyDest));
         PathGridTables.attachOpenOnDoubleClick(tableAfterTargets, () -> absoluteRootOrNull(tfAfterProject));
         PathGridTables.attachOpenOnDoubleClick(tableAfterCopyList, () -> absoluteRootOrNull(tfAfterCopyDest));
+        String copyDestFilterTip =
+                "ファイル名列に部分一致（大文字小文字区別なし）。複数条件は |（垂直バー）で区切ると OR。空欄ですべて表示。";
+        tfCopyDestFilterBefore.setToolTipText(copyDestFilterTip);
+        tfCopyDestFilterAfter.setToolTipText(copyDestFilterTip);
+        PathGridTables.installFileNameRowFilter(tableBeforeCopyList, tfCopyDestFilterBefore);
+        PathGridTables.installFileNameRowFilter(tableAfterCopyList, tfCopyDestFilterAfter);
         installCopyDestSelectionSync();
 
         btnExtract.addActionListener(e -> runExtractScriptAsync());
@@ -660,7 +675,9 @@ public class MigrationDiffToolFrame extends JFrame {
         JPanel targetsPanel = createTwinPathGridPanel(
                 "移行前 コピー元フォルダ", tableBeforeTargets,
                 "移行後 コピー元フォルダ", tableAfterTargets,
-                btnCollect);
+                btnCollect,
+                null,
+                null);
         targetsPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER, 0));
         upper.add(targetsPanel, BorderLayout.CENTER);
 
@@ -672,9 +689,18 @@ public class MigrationDiffToolFrame extends JFrame {
         JPanel copyPanel = createTwinPathGridPanel(
                 "移行前 コピー先フォルダ", tableBeforeCopyList,
                 "移行後 コピー先フォルダ", tableAfterCopyList,
-                copyActions);
+                copyActions,
+                tfCopyDestFilterBefore,
+                tfCopyDestFilterAfter);
         copyPanel.setBorder(BorderFactory.createEmptyBorder(PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP, 0, 0, 0));
-        lower.add(copyPanel, BorderLayout.CENTER);
+        JPanel copyBlock = new JPanel(new BorderLayout());
+        copyBlock.setOpaque(false);
+        copyBlock.add(copyPanel, BorderLayout.CENTER);
+        JPanel presetStrip = buildCopyDestFilterPresetStrip();
+        if (presetStrip != null) {
+            copyBlock.add(presetStrip, BorderLayout.SOUTH);
+        }
+        lower.add(copyBlock, BorderLayout.CENTER);
 
         upper.setMinimumSize(new Dimension(0, 96));
         lower.setMinimumSize(new Dimension(0, 96));
@@ -688,35 +714,111 @@ public class MigrationDiffToolFrame extends JFrame {
     }
 
     /**
+     * コピー先テーブル直下のフル幅 1 行（{@link CopyDestFilterPresetConfig}）。プリセットが無ければ {@code null}。
+     */
+    private JPanel buildCopyDestFilterPresetStrip() {
+        if (copyDestFilterPresetConfig.getPresets().isEmpty()) {
+            return null;
+        }
+        JPanel row = new JPanel(new BorderLayout(12, 0));
+        row.setOpaque(false);
+        String labelText = copyDestFilterPresetConfig.getStripLabel();
+        if (labelText.isEmpty()) {
+            labelText = "フィルタ";
+        }
+        row.add(new JLabel(labelText), BorderLayout.WEST);
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        buttons.setOpaque(false);
+        for (CopyDestFilterPresetConfig.Preset p : copyDestFilterPresetConfig.getPresets()) {
+            CopyDestFilterPresetConfig.Preset preset = p;
+            JButton b = new JButton(preset.buttonLabel());
+            String fbTip = preset.filterBefore().isEmpty() ? "(空)" : preset.filterBefore();
+            String faTip = preset.filterAfter().isEmpty() ? "(空)" : preset.filterAfter();
+            b.setToolTipText("移行前: " + fbTip + " ／ 移行後: " + faTip);
+            b.addActionListener(e -> applyCopyDestFilterPreset(preset.filterBefore(), preset.filterAfter()));
+            buttons.add(b);
+        }
+        row.add(buttons, BorderLayout.CENTER);
+        row.setBorder(BorderFactory.createEmptyBorder(
+                8, LABEL_INSETS.left, INSETS.bottom, LABEL_INSETS.right));
+        return row;
+    }
+
+    private void applyCopyDestFilterPreset(String filterBefore, String filterAfter) {
+        tfCopyDestFilterBefore.setText(filterBefore != null ? filterBefore : "");
+        tfCopyDestFilterAfter.setText(filterAfter != null ? filterAfter : "");
+        SwingUtilities.invokeLater(this::selectFirstVisibleRowInCopyDestTables);
+    }
+
+    /** フィルタ後の表示順で、移行前／移行後コピー先テーブルそれぞれの先頭行を選択する */
+    private void selectFirstVisibleRowInCopyDestTables() {
+        selectFirstVisibleRowIfAny(tableBeforeCopyList);
+        selectFirstVisibleRowIfAny(tableAfterCopyList);
+    }
+
+    private static void selectFirstVisibleRowIfAny(JTable table) {
+        int n = table.getRowCount();
+        if (n > 0) {
+            table.setRowSelectionInterval(0, 0);
+            table.scrollRectToVisible(table.getCellRect(0, PathGridTables.COL_FILE_NAME, true));
+        } else {
+            table.clearSelection();
+        }
+    }
+
+    /**
      * {@code trailingRightHeader} があれば「移行後」側ラベル行の右端に配置（抽出コンボ＋ボタン／コピーボタン等）。
+     * {@code filterLeft} / {@code filterRight} が両方非 null のとき、下段テーブルと同じ左右 2 列に分け、各列先頭にラベル＋フィルタを置く（移行後ラベルが右列の上端と揃う）。
      */
     private JPanel createTwinPathGridPanel(String lblL, JTable tblL, String lblR, JTable tblR,
-            JComponent trailingRightHeader) {
+            JComponent trailingRightHeader, JTextField filterLeft, JTextField filterRight) {
         JScrollPane sL = new JScrollPane(tblL);
         JScrollPane sR = new JScrollPane(tblR);
         sL.setMinimumSize(PATH_GRID_SCROLL_MIN);
         sR.setMinimumSize(PATH_GRID_SCROLL_MIN);
 
-        /* GridLayout は列幅を常に同一にする（GridBag の weight では preferred 差でずれが残るため） */
         int g = TWIN_GRID_COLUMN_GAP_PX;
-        JPanel headerRow = new JPanel(new GridLayout(1, 2, g, 0));
-        headerRow.setOpaque(false);
-        JPanel leftHead = new JPanel(new BorderLayout());
-        leftHead.setOpaque(false);
-        leftHead.add(new JLabel(lblL), BorderLayout.WEST);
-        headerRow.add(leftHead);
-        JPanel rightHeadCell = new JPanel(new BorderLayout());
-        rightHeadCell.setOpaque(false);
-        if (trailingRightHeader != null) {
-            JPanel rh = new JPanel(new BorderLayout(10, 0));
-            rh.setOpaque(false);
-            rh.add(new JLabel(lblR), BorderLayout.WEST);
-            rh.add(trailingRightHeader, BorderLayout.EAST);
-            rightHeadCell.add(rh, BorderLayout.CENTER);
+        final JPanel headerRow;
+        if (filterLeft != null && filterRight != null) {
+            /* 下のテーブル行と同じ 1 行 2 列（同一 hgap）。各列内はラベル固定・フィルタが CENTER で横に伸縮 */
+            headerRow = new JPanel(new GridLayout(1, 2, g, 0));
+            headerRow.setOpaque(false);
+            JPanel leftHead = new JPanel(new BorderLayout(8, 0));
+            leftHead.setOpaque(false);
+            leftHead.add(new JLabel(lblL), BorderLayout.WEST);
+            leftHead.add(filterLeft, BorderLayout.CENTER);
+            headerRow.add(leftHead);
+            JPanel rightHead = new JPanel(new BorderLayout(8, 0));
+            rightHead.setOpaque(false);
+            JPanel rightInner = new JPanel(new BorderLayout(8, 0));
+            rightInner.setOpaque(false);
+            rightInner.add(new JLabel(lblR), BorderLayout.WEST);
+            rightInner.add(filterRight, BorderLayout.CENTER);
+            rightHead.add(rightInner, BorderLayout.CENTER);
+            if (trailingRightHeader != null) {
+                rightHead.add(trailingRightHeader, BorderLayout.EAST);
+            }
+            headerRow.add(rightHead);
         } else {
-            rightHeadCell.add(new JLabel(lblR), BorderLayout.WEST);
+            headerRow = new JPanel(new GridLayout(1, 2, g, 0));
+            headerRow.setOpaque(false);
+            JPanel leftHead = new JPanel(new BorderLayout());
+            leftHead.setOpaque(false);
+            leftHead.add(new JLabel(lblL), BorderLayout.WEST);
+            headerRow.add(leftHead);
+            JPanel rightHeadCell = new JPanel(new BorderLayout());
+            rightHeadCell.setOpaque(false);
+            if (trailingRightHeader != null) {
+                JPanel rh = new JPanel(new BorderLayout(10, 0));
+                rh.setOpaque(false);
+                rh.add(new JLabel(lblR), BorderLayout.WEST);
+                rh.add(trailingRightHeader, BorderLayout.EAST);
+                rightHeadCell.add(rh, BorderLayout.CENTER);
+            } else {
+                rightHeadCell.add(new JLabel(lblR), BorderLayout.WEST);
+            }
+            headerRow.add(rightHeadCell);
         }
-        headerRow.add(rightHeadCell);
 
         JPanel dataRow = new JPanel(new GridLayout(1, 2, g, 0));
         dataRow.setOpaque(false);

@@ -4,9 +4,14 @@ import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPopupMenu;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
+import javax.swing.RowFilter;
 import javax.swing.SwingUtilities;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableRowSorter;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableColumnModel;
@@ -29,6 +34,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * コピー元／コピー先用グリッド（#・ファイル名・フォルダの3列）。
@@ -44,7 +50,28 @@ public final class PathGridTables {
     /** ファイル名列・フォルダ列の1行（コピー先グリッドの再表示など） */
     public record GridFileRow(String fileName, String folderColumn) {}
 
+    private static final String CLIENT_SYNC_PENDING = PathGridTables.class.getName() + ".syncPending";
+
     private PathGridTables() {}
+
+    /**
+     * {@link TableRowSorter} 利用時、モデル変更のイベント処理中に {@link #syncDerivedColumns} すると
+     * {@code DefaultRowSorter.rowsUpdated} が例外になるため、EDT の後続で1回にまとめて実行する。
+     */
+    private static void scheduleGridSync(JTable table) {
+        if (table == null) {
+            return;
+        }
+        if (Boolean.TRUE.equals(table.getClientProperty(CLIENT_SYNC_PENDING))) {
+            return;
+        }
+        table.putClientProperty(CLIENT_SYNC_PENDING, Boolean.TRUE);
+        SwingUtilities.invokeLater(() -> {
+            table.putClientProperty(CLIENT_SYNC_PENDING, null);
+            syncDerivedColumns(model(table));
+            scheduleFitColumnWidths(table);
+        });
+    }
 
     /** JScrollPane の初期縦サイズの目安（行数ベース）。リサイズ後はレイアウト weight で伸縮する */
     private static void hintViewportHeight(JTable table, int visibleRows) {
@@ -86,13 +113,11 @@ public final class PathGridTables {
             if (col >= 0 && col < COL_PATH) {
                 return;
             }
-            syncDerivedColumns(model);
-            scheduleFitColumnWidths(table);
+            scheduleGridSync(table);
         });
 
         hintViewportHeight(table, 6);
-        syncDerivedColumns(model);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
         return table;
     }
 
@@ -345,11 +370,24 @@ public final class PathGridTables {
     private static void insertRowBelow(JTable table) {
         DefaultTableModel m = model(table);
         int sel = table.getSelectedRow();
-        int insertAt = sel >= 0 ? sel + 1 : m.getRowCount();
-        m.insertRow(insertAt, emptyRow());
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
-        table.setRowSelectionInterval(insertAt, insertAt);
+        int insertModelAt;
+        if (sel < 0) {
+            insertModelAt = m.getRowCount();
+        } else {
+            insertModelAt = table.convertRowIndexToModel(sel) + 1;
+            if (insertModelAt < 0 || insertModelAt > m.getRowCount()) {
+                insertModelAt = m.getRowCount();
+            }
+        }
+        m.insertRow(insertModelAt, emptyRow());
+        final int selectModelRow = insertModelAt;
+        scheduleGridSync(table);
+        SwingUtilities.invokeLater(() -> {
+            int viewInsert = table.convertRowIndexToView(selectModelRow);
+            if (viewInsert >= 0) {
+                table.setRowSelectionInterval(viewInsert, viewInsert);
+            }
+        });
     }
 
     private static void removeSelectedRows(JTable table) {
@@ -360,14 +398,87 @@ public final class PathGridTables {
         }
         Arrays.sort(rows);
         for (int i = rows.length - 1; i >= 0; i--) {
-            int r = rows[i];
-            if (r >= 0 && r < m.getRowCount()) {
-                m.removeRow(r);
+            int viewR = rows[i];
+            if (viewR < 0 || viewR >= table.getRowCount()) {
+                continue;
+            }
+            int modelR = table.convertRowIndexToModel(viewR);
+            if (modelR >= 0 && modelR < m.getRowCount()) {
+                m.removeRow(modelR);
             }
         }
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
         table.clearSelection();
+    }
+
+    /**
+     * ファイル名列（{@link #COL_FILE_NAME}）に部分一致する {@link RowFilter} を、テキストフィールドの入力に連動させる。
+     * 大文字小文字は区別しない。空入力でフィルタ解除。{@link TableRowSorter} を設定する。
+     * 入力を {@value #FILE_NAME_FILTER_OR_DELIMITER} で分割した各語は<strong>OR</strong>（いずれかに一致すれば行を表示）。
+     */
+    public static final String FILE_NAME_FILTER_OR_DELIMITER = "|";
+
+    public static void installFileNameRowFilter(JTable table, JTextField filterField) {
+        Objects.requireNonNull(table, "table");
+        Objects.requireNonNull(filterField, "filterField");
+        DefaultTableModel tm = model(table);
+        TableRowSorter<DefaultTableModel> sorter = new TableRowSorter<>(tm);
+        table.setRowSorter(sorter);
+        Runnable apply = () -> {
+            String t = filterField.getText().trim();
+            if (t.isEmpty()) {
+                sorter.setRowFilter(null);
+            } else {
+                List<String> tokens = fileNameFilterOrTokens(t);
+                if (tokens.isEmpty()) {
+                    sorter.setRowFilter(null);
+                } else if (tokens.size() == 1) {
+                    sorter.setRowFilter(fileNameSubstringRegexFilter(tokens.get(0)));
+                } else {
+                    List<RowFilter<DefaultTableModel, Integer>> parts = new ArrayList<>(tokens.size());
+                    for (String tok : tokens) {
+                        parts.add(fileNameSubstringRegexFilter(tok));
+                    }
+                    sorter.setRowFilter(RowFilter.orFilter(parts));
+                }
+            }
+        };
+        filterField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                apply.run();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                apply.run();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                apply.run();
+            }
+        });
+    }
+
+    /** {@link #FILE_NAME_FILTER_OR_DELIMITER} 区切り。前後空白のみの語は捨てる。 */
+    static List<String> fileNameFilterOrTokens(String trimmedInput) {
+        if (trimmedInput == null || trimmedInput.isEmpty()) {
+            return List.of();
+        }
+        String[] split = trimmedInput.split("\\" + FILE_NAME_FILTER_OR_DELIMITER, -1);
+        List<String> out = new ArrayList<>(split.length);
+        for (String part : split) {
+            String p = part.trim();
+            if (!p.isEmpty()) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    private static RowFilter<DefaultTableModel, Integer> fileNameSubstringRegexFilter(String token) {
+        return RowFilter.regexFilter("(?i).*" + Pattern.quote(token) + ".*", COL_FILE_NAME);
     }
 
     private static DefaultTableModel model(JTable table) {
@@ -428,8 +539,7 @@ public final class PathGridTables {
             }
         }
         m.addRow(new Object[]{"", "", rel});
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
         return true;
     }
 
@@ -455,8 +565,7 @@ public final class PathGridTables {
             }
         }
         m.addRow(new Object[]{"", fn, folder});
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
         return true;
     }
 
@@ -488,8 +597,7 @@ public final class PathGridTables {
         for (String[] pair : rows) {
             m.addRow(new Object[] {"", pair[0], pair[1]});
         }
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
     }
 
     private static String normalizeSortKey(String path) {
@@ -514,8 +622,7 @@ public final class PathGridTables {
                 }
             }
         }
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
     }
 
     /**
@@ -526,8 +633,7 @@ public final class PathGridTables {
         DefaultTableModel m = model(table);
         m.setRowCount(0);
         if (rows == null || rows.isEmpty()) {
-            syncDerivedColumns(m);
-            scheduleFitColumnWidths(table);
+            scheduleGridSync(table);
             return;
         }
         List<GridFileRow> sorted = new ArrayList<>(rows);
@@ -545,16 +651,14 @@ public final class PathGridTables {
             }
             m.addRow(new Object[] {"", fn, folder});
         }
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
     }
 
     public static void fillFromStoredMultiline(JTable table, String text) {
         DefaultTableModel m = model(table);
         m.setRowCount(0);
         if (text == null || text.isEmpty()) {
-            syncDerivedColumns(m);
-            scheduleFitColumnWidths(table);
+            scheduleGridSync(table);
             return;
         }
         for (String line : text.split("\\R", -1)) {
@@ -586,7 +690,6 @@ public final class PathGridTables {
                 }
             }
         }
-        syncDerivedColumns(m);
-        scheduleFitColumnWidths(table);
+        scheduleGridSync(table);
     }
 }
