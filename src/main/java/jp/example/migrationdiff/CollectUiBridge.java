@@ -32,6 +32,14 @@ public final class CollectUiBridge {
         });
     }
 
+    /** コピー元パス一覧をパス文字列で昇順ソートして表示 */
+    public void sortCopySourceTablesByPath() {
+        runOnEdt(() -> {
+            PathGridTables.sortRowsByPathAscending(beforeCopySources);
+            PathGridTables.sortRowsByPathAscending(afterCopySources);
+        });
+    }
+
     private static void runOnEdt(Runnable action) {
         try {
             SwingUtilities.invokeAndWait(action);

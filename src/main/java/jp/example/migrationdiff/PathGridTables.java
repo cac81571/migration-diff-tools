@@ -12,8 +12,10 @@ import javax.swing.table.TableColumnModel;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.event.HierarchyEvent;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
@@ -254,6 +256,33 @@ public final class PathGridTables {
     /** 全行を削除（パス・連番・ファイル名列を空にする） */
     public static void clearPathGrid(JTable table) {
         setPathRows(table, Collections.emptyList());
+    }
+
+    /** パス列の文字列で行を昇順ソート（表示用）。空パスの行は除外する */
+    public static void sortRowsByPathAscending(JTable table) {
+        DefaultTableModel m = model(table);
+        int n = m.getRowCount();
+        if (n == 0) {
+            return;
+        }
+        List<String> paths = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            paths.add(Objects.toString(m.getValueAt(i, COL_PATH), ""));
+        }
+        paths.sort(Comparator.comparing(PathGridTables::normalizeSortKey, String.CASE_INSENSITIVE_ORDER));
+        m.setRowCount(0);
+        for (String path : paths) {
+            String rel = normalizeSortKey(path);
+            if (!rel.isEmpty()) {
+                m.addRow(new Object[]{"", "", rel});
+            }
+        }
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
+    }
+
+    private static String normalizeSortKey(String path) {
+        return path == null ? "" : path.trim().replace('\\', '/');
     }
 
     /**

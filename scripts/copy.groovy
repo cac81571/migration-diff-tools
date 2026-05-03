@@ -1,7 +1,7 @@
 /**
  * 「コピー」ボタンから実行されます。
  * コピー元パス（移行前／移行後）を各コピー先フォルダへ、相対階層を維持してコピーします。
- * コピー成功したファイルは「コピー先パス」へ追記します。
+ * コピー後、コピー先フォルダを走査して「コピー先パス」に相対パスを表示します（パス順ソート）。
  */
 
 import java.nio.file.Files
@@ -15,6 +15,14 @@ if (!binding.hasVariable('copyUi')) {
 def copyUi = binding.getVariable('copyUi')
 if (copyUi == null) {
     throw new IllegalStateException('copyUi が null です')
+}
+
+if (!binding.hasVariable('collectUi')) {
+    throw new IllegalStateException('collectUi バインドがありません')
+}
+def collectUi = binding.getVariable('collectUi')
+if (collectUi == null) {
+    throw new IllegalStateException('collectUi が null です')
 }
 
 copyUi.clearCopyDestTables()
@@ -67,7 +75,6 @@ def copySide = { String label, Path projectRoot, Path copyDestRoot, String sourc
     clearDirectory(copyDestRoot)
     println "[copy][${label}] コピー先フォルダを空にしました: ${copyDestRoot}"
     int copied = 0
-    List<String> orderedDestRels = []
     for (String raw : toLines(sourceMultiline)) {
         Path src = resolveSource(projectRoot, raw)
         if (!Files.isRegularFile(src)) {
@@ -82,11 +89,26 @@ def copySide = { String label, Path projectRoot, Path copyDestRoot, String sourc
         }
         Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
         copied++
-        orderedDestRels.add(norm(rel.toString()))
         println "[copy][${label}] コピー: ${src} -> ${dst}"
     }
-    println "[copy][${label}] コピー先パス設定（コピー元と同じ順）: ${orderedDestRels.size()} 件"
-    return [copied, orderedDestRels]
+    return copied
+}
+
+/** コピー先フォルダ配下の通常ファイルを走査し、ルートからの相対パス一覧をソートして返す */
+def listSortedRelPathsUnder = { Path root ->
+    List<String> rels = []
+    if (!Files.isDirectory(root)) {
+        return rels
+    }
+    Files.walk(root).withCloseable { stream ->
+        stream.forEach { Path p ->
+            if (Files.isRegularFile(p)) {
+                rels.add(norm(root.relativize(p.normalize()).toString()))
+            }
+        }
+    }
+    rels.sort(String.CASE_INSENSITIVE_ORDER)
+    return rels
 }
 
 Path beforeRoot = Paths.get((beforeProjectPath ?: '').trim()).normalize().toAbsolutePath()
@@ -94,12 +116,19 @@ Path beforeDestRoot = Paths.get((beforeCopyDestPath ?: '').trim()).normalize().t
 Path afterRoot = Paths.get((afterProjectPath ?: '').trim()).normalize().toAbsolutePath()
 Path afterDestRoot = Paths.get((afterCopyDestPath ?: '').trim()).normalize().toAbsolutePath()
 
-def beforeOut = copySide("移行前", beforeRoot, beforeDestRoot, beforeTargetFilePaths ?: '')
-copyUi.setBeforeCopyDestPaths((List) beforeOut[1])
+int beforeCopied = copySide("移行前", beforeRoot, beforeDestRoot, beforeTargetFilePaths ?: '')
+List<String> beforeListed = listSortedRelPathsUnder(beforeDestRoot)
+copyUi.setBeforeCopyDestPaths(beforeListed)
+println "[copy][移行前] コピー先パス表示（フォルダ走査・ソート）: ${beforeListed.size()} 件"
 
-def afterOut = copySide("移行後", afterRoot, afterDestRoot, afterTargetFilePaths ?: '')
-copyUi.setAfterCopyDestPaths((List) afterOut[1])
+int afterCopied = copySide("移行後", afterRoot, afterDestRoot, afterTargetFilePaths ?: '')
+List<String> afterListed = listSortedRelPathsUnder(afterDestRoot)
+copyUi.setAfterCopyDestPaths(afterListed)
+println "[copy][移行後] コピー先パス表示（フォルダ走査・ソート）: ${afterListed.size()} 件"
 
-println "[copy] 完了: 移行前 ${beforeOut[0]} 件, 移行後 ${afterOut[0]} 件"
+collectUi.sortCopySourceTablesByPath()
+println '[copy] コピー元パスをファイルパス順にソートしました'
+
+println "[copy] 完了: 移行前 ${beforeCopied} 件, 移行後 ${afterCopied} 件"
 
 null

@@ -123,4 +123,7 @@ for (String raw : toLines(afterAdditionalFiles ?: '')) {
 
 println "[collect] 収集完了: 移行前 ${beforeAdded} 件, 移行後 ${afterAdded} 件 をコピー元パスへ追加"
 
+collectUi.sortCopySourceTablesByPath()
+println '[collect] コピー元パスをファイルパス順にソートしました'
+
 null
