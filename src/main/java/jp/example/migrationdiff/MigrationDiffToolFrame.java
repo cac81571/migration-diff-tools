@@ -116,13 +116,13 @@ public class MigrationDiffToolFrame extends JFrame {
 
     private static Icon cachedFolderIcon;
 
-    /** コピー元／コピー先パスグリッドの縮小下限（ウィンドウリサイズ時） */
+    /** コピー元／コピー先フォルダグリッドの縮小下限（ウィンドウリサイズ時） */
     private static final Dimension PATH_GRID_SCROLL_MIN = new Dimension(80, 96);
     /** 移行前／移行後ブロックの間隔（{@link GridLayout} の hgap） */
     private static final int TWIN_GRID_COLUMN_GAP_PX = 8;
-    /** コピー元／コピー先パス {@link JSplitPane} の行：前後セルとの縦すき */
+    /** コピー元／コピー先フォルダ {@link JSplitPane} の行：前後セルとの縦すき */
     private static final Insets PATH_TABLES_SPLIT_ROW_INSETS = new Insets(6, 3, 6, 3);
-    /** 分割のすぐ上（コピー元パスグリッド下）・下（コピーボタン上）の余白 */
+    /** 分割のすぐ上（コピー元フォルダグリッド下）・下（コピーボタン上）の余白 */
     private static final int PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER = 6;
     private static final int PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP = 6;
 
@@ -156,10 +156,10 @@ public class MigrationDiffToolFrame extends JFrame {
                     "機能名",
                     "移行前 対象パス",
                     "移行後 対象パス",
-                    "移行前 コピー元パス",
-                    "移行後 コピー元パス",
-                    "移行前 コピー先パス",
-                    "移行後 コピー先パス",
+                    "移行前 コピー元フォルダ",
+                    "移行後 コピー元フォルダ",
+                    "移行前 コピー先フォルダ",
+                    "移行後 コピー先フォルダ",
                     "WinMergeパス",
                     "DIFF出力フォルダ",
                     "DIFFファイル名",
@@ -202,16 +202,18 @@ public class MigrationDiffToolFrame extends JFrame {
     private final JComboBox<String> comboExtractScript;
 
     private final JButton btnExtract = new JButton("抽出");
-    /** 移行後 コピー元パス行の右側（収集スクリプト） */
+    /** 移行後 コピー元フォルダ行の右側（収集スクリプト） */
     private final JButton btnCollect = new JButton("収集");
+    /** 移行後 コピー先フォルダ行の右側（コピーの左＝コピー先ルートを空にする） */
+    private final JButton btnClearCopyDest = new JButton("クリア");
     private final JButton btnCopy = new JButton("コピー");
     private final JButton btnDiffAcquire = new JButton("DIFF取得");
     /** GridBag の広いセル内でも WEST に固定してボタンを左寄せ */
     private final JPanel diffActionsPanel = new JPanel(new BorderLayout());
 
-    /** 対象パス（テキスト）とコピー元／コピー先パスグリッドブロックの縦分割 */
+    /** 対象パス（テキスト）とコピー元／コピー先フォルダグリッドブロックの縦分割 */
     private JSplitPane namesTargetPathsSplit;
-    /** コピー元パス／コピー先パスグリッドの縦分割 */
+    /** コピー元／コピー先フォルダグリッドの縦分割 */
     private JSplitPane pathTablesSplit;
     /** メインフォーム／ログの縦分割 */
     private JSplitPane mainLogSplit;
@@ -266,14 +268,16 @@ public class MigrationDiffToolFrame extends JFrame {
         installCopyDestSelectionSync();
 
         btnExtract.addActionListener(e -> runExtractScriptAsync());
-        btnCollect.addActionListener(e -> runScriptAsync("collect.groovy"));
-        btnCopy.addActionListener(e -> runCopyScriptAsync());
+        btnCollect.addActionListener(e -> runCollectAsync());
+        btnClearCopyDest.addActionListener(e -> runClearCopyDestAsync());
+        btnCopy.addActionListener(e -> runCopyAsync());
         btnDiffAcquire.addActionListener(e -> runDiffAcquireAsync());
         diffActionsPanel.add(btnDiffAcquire, BorderLayout.WEST);
         diffActionsPanel.setOpaque(false);
 
         pinButtonWidth(btnExtract, EXTRACT_COPY_BTN_WIDTH_PX);
         pinButtonWidth(btnCollect, EXTRACT_COPY_BTN_WIDTH_PX);
+        pinButtonWidth(btnClearCopyDest, EXTRACT_COPY_BTN_WIDTH_PX);
         pinButtonWidth(btnCopy, EXTRACT_COPY_BTN_WIDTH_PX);
         pinButtonWidth(btnDiffAcquire, EXTRACT_COPY_BTN_WIDTH_PX);
 
@@ -591,7 +595,7 @@ public class MigrationDiffToolFrame extends JFrame {
         return placeFullWidthInner(p, y, row);
     }
 
-    /** 対象パス（テキスト）と、その下のコピー元／コピー先パス {@link JSplitPane} を縦分割 */
+    /** 対象パス（テキスト）と、その下のコピー元／コピー先フォルダ {@link JSplitPane} を縦分割 */
     private int addNamesAndPathsSplitRow(JPanel p, int y) {
         JPanel namesPanel = buildTwinTargetFileNamePanel();
         namesPanel.setMinimumSize(new Dimension(0, 88));
@@ -650,21 +654,25 @@ public class MigrationDiffToolFrame extends JFrame {
         return panel;
     }
 
-    /** コピー元パス〜コピー先パスを縦 {@link JSplitPane} で分割（{@link #pathTablesSplit} を設定） */
+    /** コピー元〜コピー先フォルダを縦 {@link JSplitPane} で分割（{@link #pathTablesSplit} を設定） */
     private JSplitPane buildPathTablesSplitPane() {
         JPanel upper = new JPanel(new BorderLayout());
         JPanel targetsPanel = createTwinPathGridPanel(
-                "移行前 コピー元パス", tableBeforeTargets,
-                "移行後 コピー元パス", tableAfterTargets,
+                "移行前 コピー元フォルダ", tableBeforeTargets,
+                "移行後 コピー元フォルダ", tableAfterTargets,
                 btnCollect);
         targetsPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER, 0));
         upper.add(targetsPanel, BorderLayout.CENTER);
 
         JPanel lower = new JPanel(new BorderLayout());
+        JPanel copyActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        copyActions.setOpaque(false);
+        copyActions.add(btnClearCopyDest);
+        copyActions.add(btnCopy);
         JPanel copyPanel = createTwinPathGridPanel(
-                "移行前 コピー先パス", tableBeforeCopyList,
-                "移行後 コピー先パス", tableAfterCopyList,
-                btnCopy);
+                "移行前 コピー先フォルダ", tableBeforeCopyList,
+                "移行後 コピー先フォルダ", tableAfterCopyList,
+                copyActions);
         copyPanel.setBorder(BorderFactory.createEmptyBorder(PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP, 0, 0, 0));
         lower.add(copyPanel, BorderLayout.CENTER);
 
@@ -969,7 +977,7 @@ public class MigrationDiffToolFrame extends JFrame {
         btn.setMaximumSize(d);
     }
 
-    /** コピー先パス選択に連動して DIFF対象パスへフルパスを反映 */
+    /** コピー先フォルダ行の選択に連動して DIFF対象パスへフルパスを反映 */
     private void installCopyDestSelectionSync() {
         tableBeforeCopyList.getSelectionModel().addListSelectionListener(this::onBeforeCopyDestSelectionChanged);
         tableAfterCopyList.getSelectionModel().addListSelectionListener(this::onAfterCopyDestSelectionChanged);
@@ -994,8 +1002,11 @@ public class MigrationDiffToolFrame extends JFrame {
         if (row < 0) {
             return;
         }
-        Object v = table.getValueAt(row, PathGridTables.COL_PATH);
-        String rel = v == null ? "" : v.toString().trim();
+        Object vf = table.getValueAt(row, PathGridTables.COL_FILE_NAME);
+        Object vd = table.getValueAt(row, PathGridTables.COL_PATH);
+        String rel = PathGridTables.bindingRelativeFilePath(
+                vf == null ? "" : vf.toString(),
+                vd == null ? "" : vd.toString()).trim();
         if (rel.isEmpty()) {
             return;
         }
@@ -1142,15 +1153,73 @@ public class MigrationDiffToolFrame extends JFrame {
         return false;
     }
 
-    private void runCopyScriptAsync() {
-        if (!validateCopyRequiredInputs()) {
+    private void runCollectAsync() {
+        if (!validateCollectRequiredInputs()) {
             return;
         }
-        runScriptAsync("copy.groovy");
+        final String beforeProject = tfBeforeProject.getText();
+        final String afterProject = tfAfterProject.getText();
+        final String beforeAdditional = taBeforeAdditional.getText();
+        final String afterAdditional = taAfterAdditional.getText();
+        final CollectUiBridge collectUi = new CollectUiBridge(tableBeforeTargets, tableAfterTargets);
+        scheduleJavaTask("収集", () -> CollectCopyClearService.collect(
+                collectUi, beforeProject, afterProject, beforeAdditional, afterAdditional));
     }
 
-    /** 移行前／移行後コピー先が埋まっていること */
-    private boolean validateCopyRequiredInputs() {
+    private void runCopyAsync() {
+        if (!validateCopyDestPathsFilled("コピー")) {
+            return;
+        }
+        final String beforeProject = tfBeforeProject.getText();
+        final String afterProject = tfAfterProject.getText();
+        final String beforeCopyDest = tfBeforeCopyDest.getText();
+        final String afterCopyDest = tfAfterCopyDest.getText();
+        final String beforeTargets = PathGridTables.toBindingMultiline(tableBeforeTargets);
+        final String afterTargets = PathGridTables.toBindingMultiline(tableAfterTargets);
+        final CollectUiBridge collectUi = new CollectUiBridge(tableBeforeTargets, tableAfterTargets);
+        final CopyUiBridge copyUi = new CopyUiBridge(tableBeforeCopyList, tableAfterCopyList);
+        scheduleJavaTask("コピー", () -> CollectCopyClearService.copy(
+                collectUi,
+                copyUi,
+                beforeProject,
+                afterProject,
+                beforeCopyDest,
+                afterCopyDest,
+                beforeTargets,
+                afterTargets));
+    }
+
+    private void runClearCopyDestAsync() {
+        if (!validateCopyDestPathsFilled("クリア")) {
+            return;
+        }
+        final String beforeCopyDest = tfBeforeCopyDest.getText();
+        final String afterCopyDest = tfAfterCopyDest.getText();
+        final CopyUiBridge copyUi = new CopyUiBridge(tableBeforeCopyList, tableAfterCopyList);
+        scheduleJavaTask("クリア", () -> CollectCopyClearService.clearCopyDest(copyUi, beforeCopyDest, afterCopyDest));
+    }
+
+    /** 移行前／移行後プロジェクトが埋まっていること（収集用） */
+    private boolean validateCollectRequiredInputs() {
+        List<String> missing = new ArrayList<>(2);
+        if (tfBeforeProject.getText().trim().isEmpty()) {
+            missing.add("移行前 プロジェクト");
+        }
+        if (tfAfterProject.getText().trim().isEmpty()) {
+            missing.add("移行後 プロジェクト");
+        }
+        if (missing.isEmpty()) {
+            return true;
+        }
+        JOptionPane.showMessageDialog(this,
+                optionPaneCopyablePlain("収集には次の入力が必要です。\n\n• " + String.join("\n• ", missing)),
+                "収集",
+                JOptionPane.WARNING_MESSAGE);
+        return false;
+    }
+
+    /** 移行前／移行後コピー先が埋まっていること（コピー／クリアで共通） */
+    private boolean validateCopyDestPathsFilled(String dialogTitle) {
         List<String> missing = new ArrayList<>(2);
         if (tfBeforeCopyDest.getText().trim().isEmpty()) {
             missing.add("移行前 コピー先");
@@ -1161,9 +1230,10 @@ public class MigrationDiffToolFrame extends JFrame {
         if (missing.isEmpty()) {
             return true;
         }
+        String lead = "コピー".equals(dialogTitle) ? "コピーには" : "クリアには";
         JOptionPane.showMessageDialog(this,
-                optionPaneCopyablePlain("コピーには次の入力が必要です。\n\n• " + String.join("\n• ", missing)),
-                "コピー",
+                optionPaneCopyablePlain(lead + "次の入力が必要です。\n\n• " + String.join("\n• ", missing)),
+                dialogTitle,
                 JOptionPane.WARNING_MESSAGE);
         return false;
     }
@@ -1178,7 +1248,45 @@ public class MigrationDiffToolFrame extends JFrame {
 
     /** DIFF取得: ファイルDIFF／フォルダDIFFを連続実行 */
     private void runDiffAcquireAsync() {
-        runScriptAsync("diffAcquire.groovy");
+        final String winMerge = tfWinMerge.getText();
+        final String beforeDiff = tfBeforeDiffFolder.getText();
+        final String afterDiff = tfAfterDiffFolder.getText();
+        final String diffName = currentDiffFileNameText();
+        final String diffOut = tfDiffOutputFolder.getText();
+        scheduleJavaTask("DIFF取得", () -> DiffAcquireService.runDiffAcquire(
+                winMerge, beforeDiff, afterDiff, diffName, diffOut));
+    }
+
+    /** 収集／コピー／クリアなど Java 実装タスクをバックグラウンドで実行しログへ追記する */
+    private void scheduleJavaTask(String logTitle, Callable<String> task) {
+        new SwingWorker<String, Void>() {
+            @Override
+            protected String doInBackground() throws Exception {
+                return task.call();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    String captured = get();
+                    taLog.append("--- ");
+                    taLog.append(logTitle);
+                    taLog.append(" ---\n");
+                    if (captured != null && !captured.isEmpty()) {
+                        taLog.append(captured);
+                        if (!captured.endsWith("\n")) {
+                            taLog.append("\n");
+                        }
+                    }
+                    taLog.setCaretPosition(taLog.getDocument().getLength());
+                } catch (Exception ex) {
+                    JOptionPane.showMessageDialog(MigrationDiffToolFrame.this,
+                            optionPaneCopyableMonospaceScroll(stackTrace(ex)),
+                            logTitle + " — エラー",
+                            JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void scheduleScriptUiFinish(String scriptFileName,

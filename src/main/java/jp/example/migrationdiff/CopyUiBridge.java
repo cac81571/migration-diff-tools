@@ -6,7 +6,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.List;
 import java.util.Objects;
 
-/** コピー Groovy から EDT 上の「移行前／移行後 コピー先パス」グリッドへ追記する */
+/** EDT 上の「移行前／移行後 コピー先フォルダ」グリッドへ一覧を反映する */
 public final class CopyUiBridge {
 
     private final JTable beforeCopyDestinations;
@@ -25,16 +25,16 @@ public final class CopyUiBridge {
         appendRelativeOnEdt(afterCopyDestinations, relativePath);
     }
 
-    /** コピー先パス一覧をコピー成功順などでまるごと置換 */
-    public void setBeforeCopyDestPaths(List<String> relativePaths) {
-        runOnEdt(() -> PathGridTables.setPathRows(beforeCopyDestinations, relativePaths));
+    /** コピー先グリッドをファイル名・フォルダ列付きでまるごと置換（コピー完了後の一覧） */
+    public void setBeforeCopyDestPaths(List<PathGridTables.GridFileRow> rows) {
+        runOnEdt(() -> PathGridTables.setFolderFileRows(beforeCopyDestinations, rows));
     }
 
-    public void setAfterCopyDestPaths(List<String> relativePaths) {
-        runOnEdt(() -> PathGridTables.setPathRows(afterCopyDestinations, relativePaths));
+    public void setAfterCopyDestPaths(List<PathGridTables.GridFileRow> rows) {
+        runOnEdt(() -> PathGridTables.setFolderFileRows(afterCopyDestinations, rows));
     }
 
-    /** コピー開始時にコピー先パス一覧を空にする */
+    /** コピー開始時にコピー先フォルダ列を空にする */
     public void clearCopyDestTables() {
         runOnEdt(() -> {
             PathGridTables.clearPathGrid(beforeCopyDestinations);

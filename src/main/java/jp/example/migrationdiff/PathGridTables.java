@@ -30,12 +30,19 @@ import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.function.Supplier;
 
-/** コピー元パス／コピー先パス用グリッド（#・ファイル名・パスの3列） */
+/**
+ * コピー元／コピー先用グリッド（#・ファイル名・フォルダの3列）。
+ * 収集ではファイル名＋相対フォルダを設定し、コピーは {@link #toBindingMultiline} で相対ファイルパスに組み立てる。
+ * フォルダのみの行（コピー先一覧など）も可。ルート直下はフォルダ列が {@code .}。
+ */
 public final class PathGridTables {
 
     public static final int COL_INDEX = 0;
     public static final int COL_FILE_NAME = 1;
     public static final int COL_PATH = 2;
+
+    /** ファイル名列・フォルダ列の1行（コピー先グリッドの再表示など） */
+    public record GridFileRow(String fileName, String folderColumn) {}
 
     private PathGridTables() {}
 
@@ -49,7 +56,7 @@ public final class PathGridTables {
     }
 
     public static JTable newTable() {
-        DefaultTableModel model = new DefaultTableModel(new Object[]{"#", "ファイル名", "パス"}, 0) {
+        DefaultTableModel model = new DefaultTableModel(new Object[]{"#", "ファイル名", "フォルダ"}, 0) {
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 return String.class;
@@ -89,7 +96,7 @@ public final class PathGridTables {
         return table;
     }
 
-    /** モデル更新後に列幅を内容へ合わせて調整（パス列は伸縮のまま） */
+    /** モデル更新後に列幅を内容へ合わせて調整（フォルダ列は伸縮のまま） */
     private static void scheduleFitColumnWidths(JTable table) {
         SwingUtilities.invokeLater(() -> fitColumnWidthsToContent(table));
     }
@@ -153,19 +160,38 @@ public final class PathGridTables {
         return new Object[]{"", "", ""};
     }
 
-    /** パス列からファイル名列・連番を更新（パス列の編集トリガ以外では呼ばない） */
+    /**
+     * 連番を更新し、ファイル名列が空のときだけフォルダ列から拡張子付きファイル名らしき末尾セグメントを推測して埋める
+     * （収集で設定したファイル名は上書きしない）。
+     */
     static void syncDerivedColumns(DefaultTableModel m) {
         for (int i = 0; i < m.getRowCount(); i++) {
             String num = String.valueOf(i + 1);
             if (!Objects.equals(num, Objects.toString(m.getValueAt(i, COL_INDEX), ""))) {
                 m.setValueAt(num, i, COL_INDEX);
             }
+            String existingFn = Objects.toString(m.getValueAt(i, COL_FILE_NAME), "").trim();
+            if (!existingFn.isEmpty()) {
+                continue;
+            }
             String path = Objects.toString(m.getValueAt(i, COL_PATH), "").trim();
-            String fn = fileNameFromPath(path);
-            if (!Objects.equals(fn, Objects.toString(m.getValueAt(i, COL_FILE_NAME), ""))) {
-                m.setValueAt(fn, i, COL_FILE_NAME);
+            if (path.isEmpty()) {
+                continue;
+            }
+            String lastSeg = fileNameFromPath(path);
+            if (segmentLooksLikeFileWithExtension(lastSeg)) {
+                m.setValueAt(lastSeg, i, COL_FILE_NAME);
             }
         }
+    }
+
+    /** 末尾が {@code .} 拡張子付きのファイル名らしいとき true（フォルダ列のみの行では推測しない） */
+    private static boolean segmentLooksLikeFileWithExtension(String lastSegment) {
+        if (lastSegment == null || lastSegment.isEmpty()) {
+            return false;
+        }
+        int dot = lastSegment.lastIndexOf('.');
+        return dot > 0 && dot < lastSegment.length() - 1;
     }
 
     private static String fileNameFromPath(String path) {
@@ -178,7 +204,28 @@ public final class PathGridTables {
     }
 
     /**
-     * 左ダブルクリックでパス列のファイルを OS の既定アプリ（エディタ等）で開く。
+     * ファイル名列・フォルダ列から相対パスを組み立てる（コピー・ソート用）。
+     * ファイル名が空ならフォルダ列のみ（ディレクトリ行）。ルート直下ファイルはフォルダが {@code .} または空。
+     */
+    public static String bindingRelativeFilePath(String fileName, String folderPath) {
+        String fn = fileName == null ? "" : fileName.trim().replace('\\', '/');
+        String fd = folderPath == null ? "" : folderPath.trim().replace('\\', '/');
+        if (fn.isEmpty()) {
+            return fd;
+        }
+        if (fd.isEmpty() || ".".equals(fd)) {
+            return fn;
+        }
+        return fd + "/" + fn;
+    }
+
+    private static String normalizeFolderCell(String folder) {
+        String t = (folder == null ? "" : folder.trim()).replace('\\', '/');
+        return t.isEmpty() ? "." : t;
+    }
+
+    /**
+     * 左ダブルクリックでフォルダ列のパスを解決し、通常ファイルは既定アプリで開き、ディレクトリはエクスプローラ等で開く。
      * セルが相対パスのときは {@code rootDirectorySupplier} で渡したフォルダをルートとして結合する。
      */
     public static void attachOpenOnDoubleClick(JTable table, Supplier<Path> rootDirectorySupplier) {
@@ -196,8 +243,9 @@ public final class PathGridTables {
                 }
                 int modelRow = table.convertRowIndexToModel(viewRow);
                 DefaultTableModel m = model(table);
-                Object v = m.getValueAt(modelRow, COL_PATH);
-                String raw = v == null ? "" : v.toString().trim();
+                String folder = Objects.toString(m.getValueAt(modelRow, COL_PATH), "").trim();
+                String fn = Objects.toString(m.getValueAt(modelRow, COL_FILE_NAME), "").trim();
+                String raw = bindingRelativeFilePath(fn, folder).trim();
                 if (raw.isEmpty()) {
                     return;
                 }
@@ -233,36 +281,43 @@ public final class PathGridTables {
         if (resolved == null) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
                     "パスが無効です。\n" + rawCell,
-                    "ファイルを開けません",
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
         if (rootUsed == null && !Paths.get(rawCell).isAbsolute()) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
                     "相対パスを開くには、プロジェクト／コピー先フォルダを入力してください。\n" + rawCell,
-                    "ファイルを開けません",
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
-        if (!Files.isRegularFile(resolved)) {
+        if (!Files.exists(resolved)) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
-                    "ファイルが存在しないか、通常ファイルではありません。\n" + resolved,
-                    "ファイルを開けません",
+                    "パスが存在しません。\n" + resolved,
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
         if (!Desktop.isDesktopSupported()) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
                     "この環境では Desktop API が利用できません。",
-                    "ファイルを開けません",
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
         Desktop desk = Desktop.getDesktop();
         if (!desk.isSupported(Desktop.Action.OPEN)) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
-                    "既定のアプリケーションでファイルを開けません（OPEN 未対応）。",
-                    "ファイルを開けません",
+                    "既定のアプリケーションで開けません（OPEN 未対応）。",
+                    "開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!Files.isRegularFile(resolved) && !Files.isDirectory(resolved)) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "通常ファイルでもディレクトリでもありません。\n" + resolved,
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
             return;
         }
@@ -270,8 +325,8 @@ public final class PathGridTables {
             desk.open(resolved.toFile());
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
-                    "ファイルを開けませんでした。\n" + ex.getMessage(),
-                    "ファイルを開けません",
+                    "開けませんでした。\n" + ex.getMessage(),
+                    "開けません",
                     JOptionPane.WARNING_MESSAGE);
         }
     }
@@ -319,72 +374,119 @@ public final class PathGridTables {
         return (DefaultTableModel) table.getModel();
     }
 
-    /** 保存用（パス列のみ。空行もそのまま保持） */
+    /**
+     * 保存用。ファイル名があれば {@code ファイル名<TAB>フォルダ}、フォルダのみの行は従来どおりフォルダ文字列のみ。
+     * 空行もそのまま保持。
+     */
     public static String toStoredMultiline(JTable table) {
         DefaultTableModel m = model(table);
         StringJoiner sj = new StringJoiner("\n");
         for (int i = 0; i < m.getRowCount(); i++) {
-            Object v = m.getValueAt(i, COL_PATH);
-            sj.add(v == null ? "" : v.toString());
-        }
-        return sj.toString();
-    }
-
-    /** Groovy バインド用（パス列・前後空白のみの行は除く） */
-    public static String toBindingMultiline(JTable table) {
-        DefaultTableModel m = model(table);
-        StringJoiner sj = new StringJoiner("\n");
-        for (int i = 0; i < m.getRowCount(); i++) {
-            Object v = m.getValueAt(i, COL_PATH);
-            String s = v == null ? "" : v.toString().trim();
-            if (!s.isEmpty()) {
-                sj.add(s);
+            String fn = Objects.toString(m.getValueAt(i, COL_FILE_NAME), "").trim();
+            String folder = Objects.toString(m.getValueAt(i, COL_PATH), "").trim();
+            if (fn.isEmpty() && folder.isEmpty()) {
+                sj.add("");
+            } else if (fn.isEmpty()) {
+                sj.add(folder);
+            } else {
+                sj.add(fn + "\t" + normalizeFolderCell(folder));
             }
         }
         return sj.toString();
     }
 
-    /** 相対パスをパス列に追加（スラッシュ正規化）。既に同一パスがあれば何もしない */
-    public static void appendRelativePathIfAbsent(JTable table, String relativePath) {
+    /** バインド用（相対ファイルパス／フォルダのみ行。前後空白のみの行は除く） */
+    public static String toBindingMultiline(JTable table) {
+        DefaultTableModel m = model(table);
+        StringJoiner sj = new StringJoiner("\n");
+        for (int i = 0; i < m.getRowCount(); i++) {
+            String fn = Objects.toString(m.getValueAt(i, COL_FILE_NAME), "").trim();
+            String folder = Objects.toString(m.getValueAt(i, COL_PATH), "").trim();
+            String rel = bindingRelativeFilePath(fn, folder).trim();
+            if (!rel.isEmpty()) {
+                sj.add(normalizeSortKey(rel));
+            }
+        }
+        return sj.toString();
+    }
+
+    /**
+     * 相対パスをフォルダ列に追加（スラッシュ正規化）。既に同一パスがあれば何もしない。
+     *
+     * @return 新規行を追加したとき {@code true}
+     */
+    public static boolean appendRelativePathIfAbsent(JTable table, String relativePath) {
         String rel = Objects.requireNonNull(relativePath, "relativePath").trim().replace('\\', '/');
         if (rel.isEmpty()) {
-            return;
+            return false;
         }
         DefaultTableModel m = model(table);
         for (int i = 0; i < m.getRowCount(); i++) {
             String cell = Objects.toString(m.getValueAt(i, COL_PATH), "").trim().replace('\\', '/');
             if (rel.equalsIgnoreCase(cell)) {
-                return;
+                return false;
             }
         }
         m.addRow(new Object[]{"", "", rel});
         syncDerivedColumns(m);
         scheduleFitColumnWidths(table);
+        return true;
     }
 
-    /** 全行を削除（パス・連番・ファイル名列を空にする） */
+    /**
+     * 収集用: 相対フォルダパスとファイル名を1行で追加。同一の相対ファイルパス（フォルダ＋ファイル名）があれば何もしない。
+     *
+     * @return 新規行を追加したとき {@code true}
+     */
+    public static boolean appendSourceFolderAndFileNameIfAbsent(JTable table, String relativeFolder, String fileName) {
+        String fn = Objects.requireNonNull(fileName, "fileName").trim();
+        if (fn.isEmpty()) {
+            return false;
+        }
+        String folder = normalizeFolderCell(relativeFolder);
+        String key = normalizeSortKey(bindingRelativeFilePath(fn, folder));
+        DefaultTableModel m = model(table);
+        for (int i = 0; i < m.getRowCount(); i++) {
+            String k = normalizeSortKey(bindingRelativeFilePath(
+                    Objects.toString(m.getValueAt(i, COL_FILE_NAME), ""),
+                    Objects.toString(m.getValueAt(i, COL_PATH), "")));
+            if (key.equalsIgnoreCase(k)) {
+                return false;
+            }
+        }
+        m.addRow(new Object[]{"", fn, folder});
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
+        return true;
+    }
+
+    /** 全行を削除（フォルダ・連番・ファイル名列を空にする） */
     public static void clearPathGrid(JTable table) {
         setPathRows(table, Collections.emptyList());
     }
 
-    /** パス列の文字列で行を昇順ソート（表示用）。空パスの行は除外する */
+    /** 相対パス（ファイル名＋フォルダの組）で行を昇順ソート（表示用）。両列とも空の行は除外する */
     public static void sortRowsByPathAscending(JTable table) {
         DefaultTableModel m = model(table);
         int n = m.getRowCount();
         if (n == 0) {
             return;
         }
-        List<String> paths = new ArrayList<>(n);
+        List<String[]> rows = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
-            paths.add(Objects.toString(m.getValueAt(i, COL_PATH), ""));
-        }
-        paths.sort(Comparator.comparing(PathGridTables::normalizeSortKey, String.CASE_INSENSITIVE_ORDER));
-        m.setRowCount(0);
-        for (String path : paths) {
-            String rel = normalizeSortKey(path);
-            if (!rel.isEmpty()) {
-                m.addRow(new Object[]{"", "", rel});
+            String fn = Objects.toString(m.getValueAt(i, COL_FILE_NAME), "").trim();
+            String folder = Objects.toString(m.getValueAt(i, COL_PATH), "").trim();
+            if (fn.isEmpty() && folder.isEmpty()) {
+                continue;
             }
+            rows.add(new String[] {fn, folder});
+        }
+        rows.sort(Comparator.comparing(
+                pair -> normalizeSortKey(bindingRelativeFilePath(pair[0], pair[1])),
+                String.CASE_INSENSITIVE_ORDER));
+        m.setRowCount(0);
+        for (String[] pair : rows) {
+            m.addRow(new Object[] {"", pair[0], pair[1]});
         }
         syncDerivedColumns(m);
         scheduleFitColumnWidths(table);
@@ -395,7 +497,7 @@ public final class PathGridTables {
     }
 
     /**
-     * パス列を指定順でまるごと置換（コピー先一覧をコピー元と同じ並びにする用途）。
+     * フォルダ列を指定順でまるごと置換（コピー先一覧をコピー元と同じ並びにする用途）。
      * {@code relativePaths} の要素はスラッシュ正規化してから設定する。
      */
     public static void setPathRows(JTable table, List<String> relativePaths) {
@@ -416,6 +518,37 @@ public final class PathGridTables {
         scheduleFitColumnWidths(table);
     }
 
+    /**
+     * ファイル名・フォルダ列の組で行をまるごと置換（コピー先一覧の再表示）。
+     * 相対ファイルパス順にソートしてから設定する。
+     */
+    public static void setFolderFileRows(JTable table, List<GridFileRow> rows) {
+        DefaultTableModel m = model(table);
+        m.setRowCount(0);
+        if (rows == null || rows.isEmpty()) {
+            syncDerivedColumns(m);
+            scheduleFitColumnWidths(table);
+            return;
+        }
+        List<GridFileRow> sorted = new ArrayList<>(rows);
+        sorted.sort(Comparator.comparing(
+                r -> normalizeSortKey(bindingRelativeFilePath(r.fileName(), r.folderColumn())),
+                String.CASE_INSENSITIVE_ORDER));
+        for (GridFileRow r : sorted) {
+            if (r == null) {
+                continue;
+            }
+            String fn = r.fileName() == null ? "" : r.fileName().trim();
+            String folder = normalizeFolderCell(r.folderColumn());
+            if (normalizeSortKey(bindingRelativeFilePath(fn, folder)).isEmpty()) {
+                continue;
+            }
+            m.addRow(new Object[] {"", fn, folder});
+        }
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
+    }
+
     public static void fillFromStoredMultiline(JTable table, String text) {
         DefaultTableModel m = model(table);
         m.setRowCount(0);
@@ -428,7 +561,30 @@ public final class PathGridTables {
             if (line.trim().isEmpty()) {
                 continue;
             }
-            m.addRow(new Object[]{"", "", line});
+            int tab = line.indexOf('\t');
+            if (tab >= 0) {
+                String fn = line.substring(0, tab).trim();
+                String folder = normalizeFolderCell(line.substring(tab + 1));
+                m.addRow(new Object[] {"", fn, folder});
+            } else {
+                String full = line.trim().replace('\\', '/');
+                int slash = full.lastIndexOf('/');
+                if (slash < 0) {
+                    if (segmentLooksLikeFileWithExtension(full)) {
+                        m.addRow(new Object[] {"", full, "."});
+                    } else {
+                        m.addRow(new Object[] {"", "", full});
+                    }
+                } else {
+                    String last = full.substring(slash + 1);
+                    if (segmentLooksLikeFileWithExtension(last)) {
+                        String dir = full.substring(0, slash);
+                        m.addRow(new Object[] {"", last, normalizeFolderCell(dir)});
+                    } else {
+                        m.addRow(new Object[] {"", "", full});
+                    }
+                }
+            }
         }
         syncDerivedColumns(m);
         scheduleFitColumnWidths(table);
