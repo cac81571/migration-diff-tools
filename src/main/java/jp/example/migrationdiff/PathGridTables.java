@@ -1,6 +1,7 @@
 package jp.example.migrationdiff;
 
 import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPopupMenu;
 import javax.swing.JTable;
 import javax.swing.ListSelectionModel;
@@ -10,8 +11,16 @@ import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableColumnModel;
 import java.awt.Component;
+import java.awt.Desktop;
 import java.awt.Dimension;
+import java.awt.Window;
 import java.awt.event.HierarchyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -19,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
+import java.util.function.Supplier;
 
 /** コピー元パス／コピー先パス用グリッド（#・ファイル名・パスの3列） */
 public final class PathGridTables {
@@ -165,6 +175,105 @@ public final class PathGridTables {
         }
         int slash = p.lastIndexOf('/');
         return slash >= 0 ? p.substring(slash + 1) : p;
+    }
+
+    /**
+     * 左ダブルクリックでパス列のファイルを OS の既定アプリ（エディタ等）で開く。
+     * セルが相対パスのときは {@code rootDirectorySupplier} で渡したフォルダをルートとして結合する。
+     */
+    public static void attachOpenOnDoubleClick(JTable table, Supplier<Path> rootDirectorySupplier) {
+        Objects.requireNonNull(table, "table");
+        Objects.requireNonNull(rootDirectorySupplier, "rootDirectorySupplier");
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (e.getClickCount() != 2 || !SwingUtilities.isLeftMouseButton(e)) {
+                    return;
+                }
+                int viewRow = table.rowAtPoint(e.getPoint());
+                if (viewRow < 0) {
+                    return;
+                }
+                int modelRow = table.convertRowIndexToModel(viewRow);
+                DefaultTableModel m = model(table);
+                Object v = m.getValueAt(modelRow, COL_PATH);
+                String raw = v == null ? "" : v.toString().trim();
+                if (raw.isEmpty()) {
+                    return;
+                }
+                if (table.isEditing()) {
+                    table.getCellEditor().stopCellEditing();
+                }
+                Path root = rootDirectorySupplier.get();
+                Path resolved = resolveCellPath(raw, root);
+                Window owner = SwingUtilities.getWindowAncestor(table);
+                openResolvedPathInDesktop(owner, table, resolved, raw, root);
+            }
+        });
+    }
+
+    /** セル文字列とオプションのルートから実ファイルパスを求める（絶対パスセルはそのまま） */
+    private static Path resolveCellPath(String cellText, Path rootDir) {
+        try {
+            Path p = Paths.get(cellText);
+            if (p.isAbsolute()) {
+                return p.normalize();
+            }
+            if (rootDir == null) {
+                return null;
+            }
+            return rootDir.resolve(cellText).normalize();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private static void openResolvedPathInDesktop(Component dialogParent, Component tableOrFallback,
+            Path resolved, String rawCell, Path rootUsed) {
+        if (resolved == null) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "パスが無効です。\n" + rawCell,
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (rootUsed == null && !Paths.get(rawCell).isAbsolute()) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "相対パスを開くには、プロジェクト／コピー先フォルダを入力してください。\n" + rawCell,
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!Files.isRegularFile(resolved)) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "ファイルが存在しないか、通常ファイルではありません。\n" + resolved,
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (!Desktop.isDesktopSupported()) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "この環境では Desktop API が利用できません。",
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        Desktop desk = Desktop.getDesktop();
+        if (!desk.isSupported(Desktop.Action.OPEN)) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "既定のアプリケーションでファイルを開けません（OPEN 未対応）。",
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        try {
+            desk.open(resolved.toFile());
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(dialogParent != null ? dialogParent : tableOrFallback,
+                    "ファイルを開けませんでした。\n" + ex.getMessage(),
+                    "ファイルを開けません",
+                    JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     public static void attachRowPopup(JTable table) {

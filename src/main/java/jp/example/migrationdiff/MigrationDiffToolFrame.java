@@ -259,6 +259,10 @@ public class MigrationDiffToolFrame extends JFrame {
         PathGridTables.attachRowPopup(tableBeforeCopyList);
         PathGridTables.attachRowPopup(tableAfterTargets);
         PathGridTables.attachRowPopup(tableAfterCopyList);
+        PathGridTables.attachOpenOnDoubleClick(tableBeforeTargets, () -> absoluteRootOrNull(tfBeforeProject));
+        PathGridTables.attachOpenOnDoubleClick(tableBeforeCopyList, () -> absoluteRootOrNull(tfBeforeCopyDest));
+        PathGridTables.attachOpenOnDoubleClick(tableAfterTargets, () -> absoluteRootOrNull(tfAfterProject));
+        PathGridTables.attachOpenOnDoubleClick(tableAfterCopyList, () -> absoluteRootOrNull(tfAfterCopyDest));
         installCopyDestSelectionSync();
 
         btnExtract.addActionListener(e -> runExtractScriptAsync());
@@ -1005,6 +1009,19 @@ public class MigrationDiffToolFrame extends JFrame {
             diffTargetField.setText(selected.toString());
         } catch (Exception ignored) {
             // 入力途中の不正パスなどは無視
+        }
+    }
+
+    /** パステーブルのダブルクリック解決用（空・不正入力時は null） */
+    private Path absoluteRootOrNull(JTextField tf) {
+        String s = tf.getText();
+        if (s == null || s.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Paths.get(s.trim()).normalize().toAbsolutePath();
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
