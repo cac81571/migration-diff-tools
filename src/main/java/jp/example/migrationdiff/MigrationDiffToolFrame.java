@@ -20,6 +20,7 @@ import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.UIManager;
 import javax.swing.WindowConstants;
+import javax.swing.event.ListSelectionEvent;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -204,11 +205,9 @@ public class MigrationDiffToolFrame extends JFrame {
     /** 移行後 コピー元パス行の右側（収集スクリプト） */
     private final JButton btnCollect = new JButton("収集");
     private final JButton btnCopy = new JButton("コピー");
-    private final JButton btnFileDiff = new JButton("ファイルDIFF");
-    private final JButton btnFolderDiff = new JButton("フォルダDIFF");
-    /** GridBag の広いセル内でも WEST に固定してボタンを左寄せ（隣り合わせ） */
+    private final JButton btnDiffAcquire = new JButton("DIFF取得");
+    /** GridBag の広いセル内でも WEST に固定してボタンを左寄せ */
     private final JPanel diffActionsPanel = new JPanel(new BorderLayout());
-    private final JPanel diffButtonPair = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
 
     /** 対象パス（テキスト）とコピー元／コピー先パスグリッドブロックの縦分割 */
     private JSplitPane namesTargetPathsSplit;
@@ -260,20 +259,19 @@ public class MigrationDiffToolFrame extends JFrame {
         PathGridTables.attachRowPopup(tableBeforeCopyList);
         PathGridTables.attachRowPopup(tableAfterTargets);
         PathGridTables.attachRowPopup(tableAfterCopyList);
+        installCopyDestSelectionSync();
 
         btnExtract.addActionListener(e -> runExtractScriptAsync());
         btnCollect.addActionListener(e -> runScriptAsync("collect.groovy"));
         btnCopy.addActionListener(e -> runCopyScriptAsync());
-        btnFileDiff.addActionListener(e -> runScriptAsync("fileDiff.groovy"));
-        btnFolderDiff.addActionListener(e -> runScriptAsync("folderDiff.groovy"));
-        diffButtonPair.add(btnFileDiff);
-        diffButtonPair.add(btnFolderDiff);
-        diffActionsPanel.add(diffButtonPair, BorderLayout.WEST);
+        btnDiffAcquire.addActionListener(e -> runDiffAcquireAsync());
+        diffActionsPanel.add(btnDiffAcquire, BorderLayout.WEST);
         diffActionsPanel.setOpaque(false);
 
         pinButtonWidth(btnExtract, EXTRACT_COPY_BTN_WIDTH_PX);
         pinButtonWidth(btnCollect, EXTRACT_COPY_BTN_WIDTH_PX);
         pinButtonWidth(btnCopy, EXTRACT_COPY_BTN_WIDTH_PX);
+        pinButtonWidth(btnDiffAcquire, EXTRACT_COPY_BTN_WIDTH_PX);
 
         Font textAreaFont = UIManager.getFont("TextArea.font");
         if (textAreaFont != null) {
@@ -536,8 +534,7 @@ public class MigrationDiffToolFrame extends JFrame {
         y = addNamesAndPathsSplitRow(p, y);
         y = addTwinDiffFolderColumns(p, y);
         y = addFullWidthPlainFieldRow(p, y, "WinMergeパス", tfWinMerge);
-        y = addFullWidthPathRow(p, y, "DIFF出力フォルダ", tfDiffOutputFolder);
-        y = addDiffFileNameRow(p, y);
+        y = addDiffOutputAndAcquireRow(p, y);
         return p;
     }
 
@@ -781,37 +778,48 @@ public class MigrationDiffToolFrame extends JFrame {
         return placeFullWidthInner(p, y, row);
     }
 
-    /** 移行前／移行後 DIFF対象パス（フォルダボタンなし）。ラベル上・入力は左右ブロック */
+    /** 移行前／移行後 DIFF対象パス。{@link GridLayout} で左右を厳密に半々に分割する */
     private int addTwinDiffFolderColumns(JPanel p, int y) {
+        int g = TWIN_GRID_COLUMN_GAP_PX;
+
+        JPanel labelsRow = new JPanel(new GridLayout(1, 2, g, 0));
+        labelsRow.setOpaque(false);
+        JPanel cellLbL = new JPanel(new BorderLayout());
+        cellLbL.setOpaque(false);
+        cellLbL.setBorder(BorderFactory.createEmptyBorder(
+                LABEL_INSETS.top, LABEL_INSETS.left, LABEL_INSETS.bottom, LABEL_INSETS.right));
+        cellLbL.add(new JLabel("移行前 DIFF対象パス"), BorderLayout.WEST);
+        JPanel cellLbR = new JPanel(new BorderLayout());
+        cellLbR.setOpaque(false);
+        cellLbR.setBorder(BorderFactory.createEmptyBorder(
+                LABEL_INSETS.top, LABEL_INSETS.left, LABEL_INSETS.bottom, LABEL_INSETS.right));
+        cellLbR.add(new JLabel("移行後 DIFF対象パス"), BorderLayout.WEST);
+        labelsRow.add(cellLbL);
+        labelsRow.add(cellLbR);
+
+        JPanel fieldsRow = new JPanel(new GridLayout(1, 2, g, 0));
+        fieldsRow.setOpaque(false);
+        fieldsRow.setBorder(BorderFactory.createEmptyBorder(
+                INSETS.top, INSETS.left, INSETS.bottom, INSETS.right));
+        fieldsRow.add(tfBeforeDiffFolder);
+        fieldsRow.add(tfAfterDiffFolder);
+
+        JPanel twin = new JPanel(new BorderLayout(0, 4));
+        twin.setOpaque(false);
+        twin.add(labelsRow, BorderLayout.NORTH);
+        twin.add(fieldsRow, BorderLayout.CENTER);
+
         GridBagConstraints gc = new GridBagConstraints();
-        gc.weighty = 0;
-
+        gc.gridx = 0;
         gc.gridy = y;
-        gc.gridx = 0;
-        gc.gridwidth = 3;
-        gc.anchor = GridBagConstraints.LINE_START;
-        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.gridwidth = 6;
         gc.weightx = 1.0;
-        gc.insets = LABEL_INSETS;
-        p.add(new JLabel("移行前 DIFF対象パス"), gc);
-        gc.gridx = 3;
-        gc.insets = LABEL_INSETS;
-        p.add(new JLabel("移行後 DIFF対象パス"), gc);
-
-        gc.gridy = y + 1;
-        gc.gridwidth = 3;
-        gc.gridx = 0;
-        gc.weightx = 1.0;
+        gc.weighty = 0;
         gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.anchor = GridBagConstraints.PAGE_START;
         gc.insets = INSETS;
-        p.add(tfBeforeDiffFolder, gc);
-        gc.gridx = 3;
-        gc.gridwidth = 3;
-        gc.weightx = 1.0;
-        p.add(tfAfterDiffFolder, gc);
-
-        gc.gridwidth = 1;
-        return y + 2;
+        p.add(twin, gc);
+        return y + 1;
     }
 
     /** ラベル | 入力のみ（WinMerge・機能名など） */
@@ -957,8 +965,51 @@ public class MigrationDiffToolFrame extends JFrame {
         btn.setMaximumSize(d);
     }
 
-    /** ラベル | DIFFファイル名 | ファイルDIFF・フォルダDIFF */
-    private int addDiffFileNameRow(JPanel p, int y) {
+    /** コピー先パス選択に連動して DIFF対象パスへフルパスを反映 */
+    private void installCopyDestSelectionSync() {
+        tableBeforeCopyList.getSelectionModel().addListSelectionListener(this::onBeforeCopyDestSelectionChanged);
+        tableAfterCopyList.getSelectionModel().addListSelectionListener(this::onAfterCopyDestSelectionChanged);
+    }
+
+    private void onBeforeCopyDestSelectionChanged(ListSelectionEvent e) {
+        if (e.getValueIsAdjusting()) {
+            return;
+        }
+        applySelectedCopyDestToDiffPath(tableBeforeCopyList, tfBeforeCopyDest, tfBeforeDiffFolder);
+    }
+
+    private void onAfterCopyDestSelectionChanged(ListSelectionEvent e) {
+        if (e.getValueIsAdjusting()) {
+            return;
+        }
+        applySelectedCopyDestToDiffPath(tableAfterCopyList, tfAfterCopyDest, tfAfterDiffFolder);
+    }
+
+    private static void applySelectedCopyDestToDiffPath(JTable table, JTextField copyDestRootField, JTextField diffTargetField) {
+        int row = table.getSelectedRow();
+        if (row < 0) {
+            return;
+        }
+        Object v = table.getValueAt(row, PathGridTables.COL_PATH);
+        String rel = v == null ? "" : v.toString().trim();
+        if (rel.isEmpty()) {
+            return;
+        }
+        String rootRaw = copyDestRootField.getText().trim();
+        if (rootRaw.isEmpty()) {
+            return;
+        }
+        try {
+            Path root = Paths.get(rootRaw).normalize().toAbsolutePath();
+            Path selected = root.resolve(rel).normalize().toAbsolutePath();
+            diffTargetField.setText(selected.toString());
+        } catch (Exception ignored) {
+            // 入力途中の不正パスなどは無視
+        }
+    }
+
+    /** ラベル | DIFF出力フォルダ | DIFFファイル名 | DIFF取得（同一行） */
+    private int addDiffOutputAndAcquireRow(JPanel p, int y) {
         JPanel row = new JPanel(new GridBagLayout());
         GridBagConstraints c = new GridBagConstraints();
         c.gridy = 0;
@@ -967,13 +1018,30 @@ public class MigrationDiffToolFrame extends JFrame {
         c.fill = GridBagConstraints.NONE;
         c.weightx = 0;
         c.insets = LABEL_INSETS;
-        row.add(alignedLabelCell("DIFFファイル名"), c);
+        row.add(alignedLabelCell("DIFF出力フォルダ"), c);
         c.gridx = 1;
         c.weightx = 1.0;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.insets = INSETS;
-        row.add(comboDiffFileName, c);
+        row.add(tfDiffOutputFolder, c);
         c.gridx = 2;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.insets = INSETS;
+        row.add(explorerIconButton(tfDiffOutputFolder), c);
+        c.gridx = 3;
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        c.anchor = GridBagConstraints.LINE_START;
+        c.insets = LABEL_INSETS;
+        row.add(alignedLabelCell("DIFFファイル名"), c);
+        c.gridx = 4;
+        c.weightx = 1.0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.insets = INSETS;
+        row.add(comboDiffFileName, c);
+        c.gridx = 5;
         c.weightx = 0;
         c.fill = GridBagConstraints.NONE;
         c.anchor = GridBagConstraints.LINE_START;
@@ -1085,8 +1153,15 @@ public class MigrationDiffToolFrame extends JFrame {
 
     private void runScriptAsync(String scriptFileName) {
         final Map<String, Object> binding = buildBinding();
+        binding.put("collectUi", new CollectUiBridge(tableBeforeTargets, tableAfterTargets));
+        binding.put("copyUi", new CopyUiBridge(tableBeforeCopyList, tableAfterCopyList));
         scheduleScriptUiFinish(scriptFileName,
                 () -> groovyRunner.runScriptCapturingStdout(scriptFileName, binding));
+    }
+
+    /** DIFF取得: ファイルDIFF／フォルダDIFFを連続実行 */
+    private void runDiffAcquireAsync() {
+        runScriptAsync("diffAcquire.groovy");
     }
 
     private void scheduleScriptUiFinish(String scriptFileName,

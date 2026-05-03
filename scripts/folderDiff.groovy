@@ -9,9 +9,17 @@ if (!wm) {
     return null
 }
 
-String filter = (diffFileNameForFolderDiff ?: '').trim()
+String filterTemplate = (diffFileNameForFolderDiff ?: '').trim()
 String left = (afterDiffFolder ?: '').trim()
 String right = (beforeDiffFolder ?: '').trim()
+
+String beforeFileBase = ''
+if (right) {
+    String name = new File(right).getName()
+    int dot = name.lastIndexOf('.')
+    beforeFileBase = (dot > 0) ? name.substring(0, dot) : name
+}
+String filter = filterTemplate.replace('${beforeFileBase}', beforeFileBase)
 
 List<String> cmd = [wm]
 // WinMerge: /r recursive folder compare
@@ -24,6 +32,9 @@ cmd << left
 cmd << right
 
 println "[folderDiff] コマンド: ${cmd.join(' ')}"
+if (filterTemplate) {
+    println "[folderDiff] template: ${filterTemplate} -> ${filter}"
+}
 
 new ProcessBuilder(cmd).inheritIO().start()
 

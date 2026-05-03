@@ -4,14 +4,26 @@ import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JTable;
 import javax.swing.ListSelectionModel;
+import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableCellRenderer;
+import javax.swing.table.TableColumn;
+import javax.swing.table.TableColumnModel;
+import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.event.HierarchyEvent;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
 
-/** コピー元パス／コピー先パス用の単列パスグリッド */
+/** コピー元パス／コピー先パス用グリッド（#・ファイル名・パスの3列） */
 public final class PathGridTables {
+
+    public static final int COL_INDEX = 0;
+    public static final int COL_FILE_NAME = 1;
+    public static final int COL_PATH = 2;
 
     private PathGridTables() {}
 
@@ -21,26 +33,136 @@ public final class PathGridTables {
         if (rh <= 0) {
             rh = 16;
         }
-        table.setPreferredScrollableViewportSize(new Dimension(320, visibleRows * rh));
+        table.setPreferredScrollableViewportSize(new Dimension(560, visibleRows * rh));
     }
 
     public static JTable newTable() {
-        DefaultTableModel model = new DefaultTableModel(new Object[]{"パス"}, 0) {
+        DefaultTableModel model = new DefaultTableModel(new Object[]{"#", "ファイル名", "パス"}, 0) {
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 return String.class;
+            }
+
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return column == COL_PATH;
             }
         };
         JTable table = new JTable(model);
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         table.setRowSelectionAllowed(true);
         table.setColumnSelectionAllowed(false);
-        table.setTableHeader(null);
         table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
         table.setFillsViewportHeight(true);
+
+        table.addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && table.isShowing()) {
+                scheduleFitColumnWidths(table);
+            }
+        });
+
+        model.addTableModelListener(e -> {
+            int col = e.getColumn();
+            if (col >= 0 && col < COL_PATH) {
+                return;
+            }
+            syncDerivedColumns(model);
+            scheduleFitColumnWidths(table);
+        });
+
         hintViewportHeight(table, 6);
+        syncDerivedColumns(model);
+        scheduleFitColumnWidths(table);
         return table;
+    }
+
+    /** モデル更新後に列幅を内容へ合わせて調整（パス列は伸縮のまま） */
+    private static void scheduleFitColumnWidths(JTable table) {
+        SwingUtilities.invokeLater(() -> fitColumnWidthsToContent(table));
+    }
+
+    private static void fitColumnWidthsToContent(JTable table) {
+        if (table == null || !table.isDisplayable()) {
+            return;
+        }
+        TableColumnModel cm = table.getColumnModel();
+        int gap = table.getIntercellSpacing().width + 12;
+
+        int maxIdx = headerPreferredWidth(table, COL_INDEX);
+        int maxFn = headerPreferredWidth(table, COL_FILE_NAME);
+        int rows = table.getRowCount();
+        for (int r = 0; r < rows; r++) {
+            maxIdx = Math.max(maxIdx, cellPreferredWidth(table, r, COL_INDEX));
+            maxFn = Math.max(maxFn, cellPreferredWidth(table, r, COL_FILE_NAME));
+        }
+
+        int idxW = clamp(maxIdx + gap, 36, 88);
+        int fnW = clamp(maxFn + gap, 100, 420);
+
+        TableColumn c0 = cm.getColumn(COL_INDEX);
+        TableColumn c1 = cm.getColumn(COL_FILE_NAME);
+        c0.setMinWidth(32);
+        c0.setPreferredWidth(idxW);
+        c0.setMaxWidth(120);
+        c1.setMinWidth(80);
+        c1.setPreferredWidth(fnW);
+        c1.setMaxWidth(560);
+
+        table.revalidate();
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private static int headerPreferredWidth(JTable table, int column) {
+        if (table.getTableHeader() == null) {
+            return 0;
+        }
+        TableColumn tc = table.getColumnModel().getColumn(column);
+        TableCellRenderer hr = tc.getHeaderRenderer();
+        if (hr == null) {
+            hr = table.getTableHeader().getDefaultRenderer();
+        }
+        Object hv = tc.getHeaderValue();
+        Component c = hr.getTableCellRendererComponent(table, hv, false, false, -1, column);
+        return c.getPreferredSize().width;
+    }
+
+    private static int cellPreferredWidth(JTable table, int row, int column) {
+        Object val = table.getValueAt(row, column);
+        TableCellRenderer ren = table.getCellRenderer(row, column);
+        Component c = ren.getTableCellRendererComponent(table, val, false, false, row, column);
+        return c.getPreferredSize().width;
+    }
+
+    private static Object[] emptyRow() {
+        return new Object[]{"", "", ""};
+    }
+
+    /** パス列からファイル名列・連番を更新（パス列の編集トリガ以外では呼ばない） */
+    static void syncDerivedColumns(DefaultTableModel m) {
+        for (int i = 0; i < m.getRowCount(); i++) {
+            String num = String.valueOf(i + 1);
+            if (!Objects.equals(num, Objects.toString(m.getValueAt(i, COL_INDEX), ""))) {
+                m.setValueAt(num, i, COL_INDEX);
+            }
+            String path = Objects.toString(m.getValueAt(i, COL_PATH), "").trim();
+            String fn = fileNameFromPath(path);
+            if (!Objects.equals(fn, Objects.toString(m.getValueAt(i, COL_FILE_NAME), ""))) {
+                m.setValueAt(fn, i, COL_FILE_NAME);
+            }
+        }
+    }
+
+    private static String fileNameFromPath(String path) {
+        String p = path.replace('\\', '/').trim();
+        if (p.isEmpty()) {
+            return "";
+        }
+        int slash = p.lastIndexOf('/');
+        return slash >= 0 ? p.substring(slash + 1) : p;
     }
 
     public static void attachRowPopup(JTable table) {
@@ -58,7 +180,9 @@ public final class PathGridTables {
         DefaultTableModel m = model(table);
         int sel = table.getSelectedRow();
         int insertAt = sel >= 0 ? sel + 1 : m.getRowCount();
-        m.insertRow(insertAt, new Object[]{""});
+        m.insertRow(insertAt, emptyRow());
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
         table.setRowSelectionInterval(insertAt, insertAt);
     }
 
@@ -75,9 +199,8 @@ public final class PathGridTables {
                 m.removeRow(r);
             }
         }
-        if (m.getRowCount() == 0) {
-            m.addRow(new Object[]{""});
-        }
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
         table.clearSelection();
     }
 
@@ -85,23 +208,23 @@ public final class PathGridTables {
         return (DefaultTableModel) table.getModel();
     }
 
-    /** 保存用（空行もそのまま保持） */
+    /** 保存用（パス列のみ。空行もそのまま保持） */
     public static String toStoredMultiline(JTable table) {
         DefaultTableModel m = model(table);
         StringJoiner sj = new StringJoiner("\n");
         for (int i = 0; i < m.getRowCount(); i++) {
-            Object v = m.getValueAt(i, 0);
+            Object v = m.getValueAt(i, COL_PATH);
             sj.add(v == null ? "" : v.toString());
         }
         return sj.toString();
     }
 
-    /** Groovy バインド用（前後空白のみの行は除く） */
+    /** Groovy バインド用（パス列・前後空白のみの行は除く） */
     public static String toBindingMultiline(JTable table) {
         DefaultTableModel m = model(table);
         StringJoiner sj = new StringJoiner("\n");
         for (int i = 0; i < m.getRowCount(); i++) {
-            Object v = m.getValueAt(i, 0);
+            Object v = m.getValueAt(i, COL_PATH);
             String s = v == null ? "" : v.toString().trim();
             if (!s.isEmpty()) {
                 sj.add(s);
@@ -110,7 +233,7 @@ public final class PathGridTables {
         return sj.toString();
     }
 
-    /** 相対パスを 1 行追加（スラッシュ正規化）。既に同一パスがあれば何もしない。末尾の空行があればそこを再利用 */
+    /** 相対パスをパス列に追加（スラッシュ正規化）。既に同一パスがあれば何もしない */
     public static void appendRelativePathIfAbsent(JTable table, String relativePath) {
         String rel = Objects.requireNonNull(relativePath, "relativePath").trim().replace('\\', '/');
         if (rel.isEmpty()) {
@@ -118,33 +241,58 @@ public final class PathGridTables {
         }
         DefaultTableModel m = model(table);
         for (int i = 0; i < m.getRowCount(); i++) {
-            String cell = Objects.toString(m.getValueAt(i, 0), "").trim().replace('\\', '/');
+            String cell = Objects.toString(m.getValueAt(i, COL_PATH), "").trim().replace('\\', '/');
             if (rel.equalsIgnoreCase(cell)) {
                 return;
             }
         }
-        int n = m.getRowCount();
-        if (n > 0 && Objects.toString(m.getValueAt(n - 1, 0), "").trim().isEmpty()) {
-            m.setValueAt(rel, n - 1, 0);
-            m.addRow(new Object[]{""});
-            return;
+        m.addRow(new Object[]{"", "", rel});
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
+    }
+
+    /** 全行を削除（パス・連番・ファイル名列を空にする） */
+    public static void clearPathGrid(JTable table) {
+        setPathRows(table, Collections.emptyList());
+    }
+
+    /**
+     * パス列を指定順でまるごと置換（コピー先一覧をコピー元と同じ並びにする用途）。
+     * {@code relativePaths} の要素はスラッシュ正規化してから設定する。
+     */
+    public static void setPathRows(JTable table, List<String> relativePaths) {
+        DefaultTableModel m = model(table);
+        m.setRowCount(0);
+        if (relativePaths != null) {
+            for (String raw : relativePaths) {
+                if (raw == null) {
+                    continue;
+                }
+                String rel = raw.trim().replace('\\', '/');
+                if (!rel.isEmpty()) {
+                    m.addRow(new Object[]{"", "", rel});
+                }
+            }
         }
-        m.addRow(new Object[]{rel});
-        m.addRow(new Object[]{""});
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
     }
 
     public static void fillFromStoredMultiline(JTable table, String text) {
         DefaultTableModel m = model(table);
         m.setRowCount(0);
         if (text == null || text.isEmpty()) {
-            m.addRow(new Object[]{""});
+            syncDerivedColumns(m);
+            scheduleFitColumnWidths(table);
             return;
         }
         for (String line : text.split("\\R", -1)) {
-            m.addRow(new Object[]{line});
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            m.addRow(new Object[]{"", "", line});
         }
-        if (m.getRowCount() == 0) {
-            m.addRow(new Object[]{""});
-        }
+        syncDerivedColumns(m);
+        scheduleFitColumnWidths(table);
     }
 }
