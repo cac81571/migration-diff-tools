@@ -128,7 +128,6 @@ Path pagesPath = Paths.get(pagesAbs).normalize()
 String relPages = projectRoot.relativize(pagesPath).toString().replace('\\', '/')
 
 extractUiBridge.appendBeforeAdditionalRelative(relPages)
-
 println "[extract][移行前] pages.xml を対象パスに追記（相対）: ${relPages}"
 
 
@@ -161,6 +160,25 @@ println "[extract][移行前] pages.xml から xhtml view-id ${xhtmlIds.size()} 
 
 
 def normSlashes = { String s -> s.replace('\\', '/').trim() }
+
+def addedBeforeRelatives = new LinkedHashSet()
+def appendBeforeOnce = { String relPath, String label ->
+    String normRel = normSlashes(relPath ?: '')
+    if (!normRel) {
+        return false
+    }
+    if (addedBeforeRelatives.add(normRel)) {
+        extractUiBridge.appendBeforeAdditionalRelative(normRel)
+        if (label) {
+            println "[extract][移行前] ${label} を対象パスに追記（相対）: ${normRel}"
+        }
+        return true
+    }
+    if (label) {
+        println "[extract][移行前] ${label} は重複のため追記スキップ: ${normRel}"
+    }
+    return false
+}
 
 def normKey = { String vid ->
 
@@ -212,9 +230,7 @@ for (String vidRaw : xhtmlIds) {
 
         String relOut = normSlashes(projectRoot.relativize(hitPath).toString())
 
-        extractUiBridge.appendBeforeAdditionalRelative(relOut)
-
-        println "[extract][移行前] xhtml を対象パスに追記（相対）: ${relOut}"
+        appendBeforeOnce(relOut, 'xhtml')
 
     } else {
 
@@ -247,24 +263,205 @@ def capitalizeFirst = { String s ->
     return s.substring(0, 1).toUpperCase() + s.substring(1)
 }
 
+def resolveBySimpleJavaName = { List<String> lines, String simpleName ->
+    String javaFileName = "${simpleName}.java"
+    return lines.find { line ->
+        try {
+            String base = Paths.get(line).fileName.toString()
+            return base.equalsIgnoreCase(javaFileName)
+        } catch (ignored) {
+            return false
+        }
+    }
+}
+
+def appendBeforeBySimpleJavaName = { String simpleName, String label ->
+    String javaFileName = "${simpleName}.java"
+    String abs = resolveBySimpleJavaName(indexLines, simpleName)
+    if (abs != null) {
+        Path p = Paths.get(abs).normalize()
+        String rel = normSlashes(projectRoot.relativize(p).toString())
+        appendBeforeOnce(rel, label)
+    } else {
+        // 実在チェック不要: インデックス未ヒットでもファイル名をそのまま対象に追加
+        appendBeforeOnce(javaFileName, label)
+        println "[extract][移行前] ${label} はインデックス未ヒットのためファイル名で追記: ${javaFileName}"
+    }
+}
+
+def appendBeforeByFileName = { String fileName, String label ->
+    String abs = indexLines.find { line ->
+        try {
+            String base = Paths.get(line).fileName.toString()
+            return base.equalsIgnoreCase(fileName)
+        } catch (ignored) {
+            return false
+        }
+    }
+    if (abs != null) {
+        Path p = Paths.get(abs).normalize()
+        String rel = normSlashes(projectRoot.relativize(p).toString())
+        appendBeforeOnce(rel, label)
+    } else {
+        // 実在チェック不要: インデックス未ヒットでもファイル名をそのまま対象に追加
+        appendBeforeOnce(fileName, label)
+        println "[extract][移行前] ${label} はインデックス未ヒットのためファイル名で追記: ${fileName}"
+    }
+}
+
+def extractTypeNamesBySuffixes = { String javaText, List<String> targetSuffixes ->
+    def names = new LinkedHashSet()
+    if (!javaText) {
+        return names
+    }
+    def suffixPattern = targetSuffixes.collect { java.util.regex.Pattern.quote(it) }.join('|')
+
+    def normalizeToSimpleType = { String raw ->
+        String n = raw?.trim()
+        if (!n) {
+            return null
+        }
+        int dot = n.lastIndexOf('.')
+        if (dot >= 0) {
+            n = n.substring(dot + 1)
+        }
+        if (!(n ==~ /[A-Za-z_][A-Za-z0-9_]*/)) {
+            return null
+        }
+        if (!targetSuffixes.any { s -> n.endsWith(s) }) {
+            return null
+        }
+        if (!(n[0] ==~ /[A-Z]/)) {
+            n = n.substring(0, 1).toUpperCase() + n.substring(1)
+        }
+        return n
+    }
+
+    def importMatcher = (javaText =~ /import\s+([A-Za-z0-9_$.]+(?:${suffixPattern}))\s*;/)
+    while (importMatcher.find()) {
+        String n = normalizeToSimpleType(importMatcher.group(1))
+        if (n) {
+            names.add(n)
+        }
+    }
+
+    def upperTypeMatcher = (javaText =~ /\b([A-Z][A-Za-z0-9_]*(?:${suffixPattern}))\b/)
+    while (upperTypeMatcher.find()) {
+        String n = normalizeToSimpleType(upperTypeMatcher.group(1))
+        if (n) {
+            names.add(n)
+        }
+    }
+
+    def beanLikeMatcher = (javaText =~ /\b([a-z][A-Za-z0-9_]*(?:${suffixPattern}))\b/)
+    while (beanLikeMatcher.find()) {
+        String n = normalizeToSimpleType(beanLikeMatcher.group(1))
+        if (n) {
+            names.add(n)
+        }
+    }
+    return names
+}
+
+def extractServiceLikeNames = { String javaText ->
+    return extractTypeNamesBySuffixes(javaText, ['WebDto', 'ServiceInDto', 'ServiceOutDto', 'Service'])
+}
+
+def extractLogicLikeNames = { String javaText ->
+    return extractTypeNamesBySuffixes(javaText, ['LogicInDto', 'LogicOutDto', 'Logic'])
+}
+
+def extractDaoLikeNames = { String javaText ->
+    return extractTypeNamesBySuffixes(javaText, ['Dao'])
+}
+
+def extractSqlClientLikeNames = { String javaText ->
+    return extractTypeNamesBySuffixes(javaText, ['SqlClient'])
+}
+
+def appendSqlClientsFromDaoImplJava = { Path daoImplPath, String daoImplJavaName ->
+    String daoImplText = daoImplPath.toFile().getText('UTF-8')
+    def sqlClientNames = extractSqlClientLikeNames(daoImplText)
+    println "[extract][移行前] ${daoImplJavaName} から SqlClient 名 ${sqlClientNames.size()} 件（重複除去後）"
+    for (String sqlClientName : sqlClientNames) {
+        appendBeforeBySimpleJavaName(sqlClientName, "${daoImplJavaName} 由来 SqlClient")
+        if (sqlClientName.endsWith('SqlClient')) {
+            String mapperXmlName = "${sqlClientName.substring(0, sqlClientName.length() - 'SqlClient'.length())}Mapper.xml"
+            appendBeforeByFileName(mapperXmlName, "${daoImplJavaName} 由来 Mapper.xml")
+        }
+    }
+}
+
+def appendDaosFromLogicImplJava = { Path logicImplPath, String logicImplJavaName ->
+    String logicImplText = logicImplPath.toFile().getText('UTF-8')
+    def daoNames = extractDaoLikeNames(logicImplText)
+    println "[extract][移行前] ${logicImplJavaName} から Dao 名 ${daoNames.size()} 件（重複除去後）"
+    for (String daoName : daoNames) {
+        appendBeforeBySimpleJavaName(daoName, "${logicImplJavaName} 由来 Dao")
+        if (daoName.endsWith('Dao')) {
+            String daoImplName = "${daoName}Impl"
+            appendBeforeBySimpleJavaName(daoImplName, "${logicImplJavaName} 由来 DaoImpl")
+            String daoImplAbs = resolveBySimpleJavaName(indexLines, daoImplName)
+            if (daoImplAbs != null) {
+                appendSqlClientsFromDaoImplJava(Paths.get(daoImplAbs).normalize(), "${daoImplName}.java")
+            } else {
+                println "[extract][移行前] ${logicImplJavaName} 由来 DaoImpl は未ヒットのため、SqlClient 解析はスキップ: ${daoImplName}.java"
+            }
+        }
+    }
+}
+
+def appendLogicsFromServiceImplJava = { Path serviceImplPath, String serviceImplJavaName ->
+    String serviceImplText = serviceImplPath.toFile().getText('UTF-8')
+    def logicNames = extractLogicLikeNames(serviceImplText)
+    println "[extract][移行前] ${serviceImplJavaName} から Logic/LogicInDto/LogicOutDto/Dao 名 ${logicNames.size()} 件（重複除去後）"
+    for (String logicName : logicNames) {
+        appendBeforeBySimpleJavaName(logicName, "${serviceImplJavaName} 由来 Logic")
+        if (logicName.endsWith('Logic')) {
+            String logicImplName = "${logicName}Impl"
+            appendBeforeBySimpleJavaName(logicImplName, "${serviceImplJavaName} 由来 LogicImpl")
+            String logicImplAbs = resolveBySimpleJavaName(indexLines, logicImplName)
+            if (logicImplAbs != null) {
+                appendDaosFromLogicImplJava(Paths.get(logicImplAbs).normalize(), "${logicImplName}.java")
+            } else {
+                println "[extract][移行前] ${serviceImplJavaName} 由来 LogicImpl は未ヒットのため、Dao 解析はスキップ: ${logicImplName}.java"
+            }
+        }
+    }
+}
+
+def appendServicesFromActionJava = { Path actionPath, String actionJavaName ->
+    String actionText = actionPath.toFile().getText('UTF-8')
+    def serviceNames = extractServiceLikeNames(actionText)
+    println "[extract][移行前] ${actionJavaName} から WebDto/ServiceInDto/ServiceOutDto/Service 名 ${serviceNames.size()} 件（重複除去後）"
+    for (String serviceName : serviceNames) {
+        appendBeforeBySimpleJavaName(serviceName, "${actionJavaName} 由来 Service")
+        if (serviceName.endsWith('Service')) {
+            String implName = "${serviceName}Impl"
+            appendBeforeBySimpleJavaName(implName, "${actionJavaName} 由来 ServiceImpl")
+            String implAbs = resolveBySimpleJavaName(indexLines, implName)
+            if (implAbs != null) {
+                appendLogicsFromServiceImplJava(Paths.get(implAbs).normalize(), "${implName}.java")
+            } else {
+                println "[extract][移行前] ${actionJavaName} 由来 ServiceImpl は未ヒットのため、Logic 解析はスキップ: ${implName}.java"
+            }
+        }
+    }
+}
+
 for (String actionName : actionNames) {
     String head = capitalizeFirst(actionName)
     for (String actionJavaName : ["${head}.java", "${head}Base.java"]) {
-        String actionAbs = indexLines.find { line ->
-            try {
-                String base = Paths.get(line).fileName.toString()
-                return base.equalsIgnoreCase(actionJavaName)
-            } catch (ignored) {
-                return false
-            }
-        }
+        String actionSimpleName = actionJavaName.endsWith('.java') ? actionJavaName.substring(0, actionJavaName.length() - 5) : actionJavaName
+        String actionAbs = resolveBySimpleJavaName(indexLines, actionSimpleName)
         if (actionAbs != null) {
             Path actionPath = Paths.get(actionAbs).normalize()
             String relAction = normSlashes(projectRoot.relativize(actionPath).toString())
-            extractUiBridge.appendBeforeAdditionalRelative(relAction)
-            println "[extract][移行前] action を対象パスに追記（相対）: ${relAction}"
+            appendBeforeOnce(relAction, 'action')
+            appendServicesFromActionJava(actionPath, actionJavaName)
         } else {
-            println "[extract][移行前] action Java はパス一覧に未ヒット: ${actionJavaName}"
+            appendBeforeBySimpleJavaName(actionSimpleName, 'action')
+            println "[extract][移行前] action Java はパス一覧に未ヒットのため、ソース解析はスキップ: ${actionJavaName}"
         }
     }
 }
