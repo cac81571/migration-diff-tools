@@ -91,14 +91,13 @@ public final class PathGridTables {
 
             @Override
             public boolean isCellEditable(int row, int column) {
-                return column == COL_PATH;
+                return false;
             }
         };
         JTable table = new JTable(model);
         table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         table.setRowSelectionAllowed(true);
         table.setColumnSelectionAllowed(false);
-        table.putClientProperty("terminateEditOnFocusLost", Boolean.TRUE);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
         table.setFillsViewportHeight(true);
 

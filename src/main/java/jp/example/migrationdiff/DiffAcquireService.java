@@ -18,9 +18,9 @@ public final class DiffAcquireService {
      * WinMerge プロセスを起動する（完了を待たない）。ログ用メッセージを返す。
      *
      * @param winMergePath      WinMerge 実行ファイルのパス
-     * @param beforeDiffFolder  移行前 DIFF 対象（右）
-     * @param afterDiffFolder   移行後 DIFF 対象（左）
-     * @param diffFileName      出力 HTML のベース名テンプレート（{@code ${beforeFileBase}} 可）
+     * @param beforeDiffFolder  移行前 DIFF 対象（WinMerge 左）
+     * @param afterDiffFolder   移行後 DIFF 対象（WinMerge 右）
+     * @param diffFileName      出力 HTML のベース名テンプレート（{@code ${beforeFileBase}} は移行前側ファイル名由来）
      * @param diffOutputFolder  レポート出力先フォルダ
      */
     public static String runDiffAcquire(
@@ -36,24 +36,24 @@ public final class DiffAcquireService {
             return log.toString();
         }
 
-        String leftRaw = trimOrEmpty(afterDiffFolder);
-        String rightRaw = trimOrEmpty(beforeDiffFolder);
+        String leftRaw = trimOrEmpty(beforeDiffFolder);
+        String rightRaw = trimOrEmpty(afterDiffFolder);
         if (leftRaw.isEmpty() || rightRaw.isEmpty()) {
-            ln(log, "[diffAcquire] DIFF対象パス（移行後／移行前）のどちらかが空です。");
+            ln(log, "[diffAcquire] DIFF対象パス（移行前／移行後）のどちらかが空です。");
             return log.toString();
         }
 
         Path left = Paths.get(leftRaw).normalize().toAbsolutePath();
         Path right = Paths.get(rightRaw).normalize().toAbsolutePath();
         if (!Files.exists(left) || !Files.exists(right)) {
-            ln(log, "[diffAcquire] DIFF対象が存在しません。left=" + left + ", right=" + right);
+            ln(log, "[diffAcquire] DIFF対象が存在しません。left(移行前)=" + left + ", right(移行後)=" + right);
             return log.toString();
         }
 
         String nameTemplate = trimOrEmpty(diffFileName);
         String beforeFileBase = "";
-        if (Files.isRegularFile(right)) {
-            Path fn = right.getFileName();
+        if (Files.isRegularFile(left)) {
+            Path fn = left.getFileName();
             String n = fn == null ? "" : fn.toString();
             int dot = n.lastIndexOf('.');
             beforeFileBase = dot > 0 ? n.substring(0, dot) : n;
