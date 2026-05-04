@@ -263,18 +263,25 @@ def capitalizeFirst = { String s ->
     return s.substring(0, 1).toUpperCase() + s.substring(1)
 }
 
-def resolveBySimpleJavaName = { List<String> lines, String simpleName ->
-    String javaFileName = "${simpleName}.java"
+// 指定ファイル名（拡張子込み）に一致する絶対パスをインデックスから取得します。
+def resolveAbsByFileName = { List<String> lines, String fileName ->
     return lines.find { line ->
         try {
             String base = Paths.get(line).fileName.toString()
-            return base.equalsIgnoreCase(javaFileName)
+            return base.equalsIgnoreCase(fileName)
         } catch (ignored) {
             return false
         }
     }
 }
 
+// Java の単純クラス名（拡張子なし）から、インデックス上の絶対パスを解決します。
+def resolveBySimpleJavaName = { List<String> lines, String simpleName ->
+    String javaFileName = "${simpleName}.java"
+    return resolveAbsByFileName(lines, javaFileName)
+}
+
+// 単純クラス名（拡張子なし）を移行前対象へ追加します。未ヒット時はファイル名で追記します。
 def appendBeforeBySimpleJavaName = { String simpleName, String label ->
     String javaFileName = "${simpleName}.java"
     String abs = resolveBySimpleJavaName(indexLines, simpleName)
@@ -289,15 +296,9 @@ def appendBeforeBySimpleJavaName = { String simpleName, String label ->
     }
 }
 
+// 任意ファイル名（拡張子込み）を移行前対象へ追加します。未ヒット時はファイル名で追記します。
 def appendBeforeByFileName = { String fileName, String label ->
-    String abs = indexLines.find { line ->
-        try {
-            String base = Paths.get(line).fileName.toString()
-            return base.equalsIgnoreCase(fileName)
-        } catch (ignored) {
-            return false
-        }
-    }
+    String abs = resolveAbsByFileName(indexLines, fileName)
     if (abs != null) {
         Path p = Paths.get(abs).normalize()
         String rel = normSlashes(projectRoot.relativize(p).toString())
@@ -309,6 +310,17 @@ def appendBeforeByFileName = { String fileName, String label ->
     }
 }
 
+// 指定 Java をインデックス解決できた場合のみ読み込み、後続解析クロージャを実行します。
+def parseJavaIfResolvable = { String simpleName, String skipReason, Closure onResolved ->
+    String abs = resolveBySimpleJavaName(indexLines, simpleName)
+    if (abs != null) {
+        onResolved(Paths.get(abs).normalize())
+    } else {
+        println "[extract][移行前] ${skipReason}: ${simpleName}.java"
+    }
+}
+
+// Java テキストから、指定サフィックスに一致する型名を重複除去して抽出します。
 def extractTypeNamesBySuffixes = { String javaText, List<String> targetSuffixes ->
     def names = new LinkedHashSet()
     if (!javaText) {
@@ -363,22 +375,27 @@ def extractTypeNamesBySuffixes = { String javaText, List<String> targetSuffixes 
     return names
 }
 
+// Action/ActionBase から抽出する Service 系型名を返します。
 def extractServiceLikeNames = { String javaText ->
     return extractTypeNamesBySuffixes(javaText, ['WebDto', 'ServiceInDto', 'ServiceOutDto', 'Service'])
 }
 
+// ServiceImpl から抽出する Logic 系型名を返します。
 def extractLogicLikeNames = { String javaText ->
     return extractTypeNamesBySuffixes(javaText, ['LogicInDto', 'LogicOutDto', 'Logic'])
 }
 
+// LogicImpl から抽出する Dao 系型名を返します。
 def extractDaoLikeNames = { String javaText ->
     return extractTypeNamesBySuffixes(javaText, ['Dao'])
 }
 
+// DaoImpl から抽出する SqlClient 系型名を返します。
 def extractSqlClientLikeNames = { String javaText ->
     return extractTypeNamesBySuffixes(javaText, ['SqlClient'])
 }
 
+// DaoImpl を解析して SqlClient と Mapper.xml を移行前対象へ追加します。
 def appendSqlClientsFromDaoImplJava = { Path daoImplPath, String daoImplJavaName ->
     String daoImplText = daoImplPath.toFile().getText('UTF-8')
     def sqlClientNames = extractSqlClientLikeNames(daoImplText)
@@ -392,6 +409,7 @@ def appendSqlClientsFromDaoImplJava = { Path daoImplPath, String daoImplJavaName
     }
 }
 
+// LogicImpl を解析して Dao/DaoImpl（および DaoImpl 由来の SqlClient 連鎖）を追加します。
 def appendDaosFromLogicImplJava = { Path logicImplPath, String logicImplJavaName ->
     String logicImplText = logicImplPath.toFile().getText('UTF-8')
     def daoNames = extractDaoLikeNames(logicImplText)
@@ -401,16 +419,14 @@ def appendDaosFromLogicImplJava = { Path logicImplPath, String logicImplJavaName
         if (daoName.endsWith('Dao')) {
             String daoImplName = "${daoName}Impl"
             appendBeforeBySimpleJavaName(daoImplName, "${logicImplJavaName} 由来 DaoImpl")
-            String daoImplAbs = resolveBySimpleJavaName(indexLines, daoImplName)
-            if (daoImplAbs != null) {
-                appendSqlClientsFromDaoImplJava(Paths.get(daoImplAbs).normalize(), "${daoImplName}.java")
-            } else {
-                println "[extract][移行前] ${logicImplJavaName} 由来 DaoImpl は未ヒットのため、SqlClient 解析はスキップ: ${daoImplName}.java"
+            parseJavaIfResolvable(daoImplName, "${logicImplJavaName} 由来 DaoImpl は未ヒットのため、SqlClient 解析はスキップ") { Path daoImplPathResolved ->
+                appendSqlClientsFromDaoImplJava(daoImplPathResolved, "${daoImplName}.java")
             }
         }
     }
 }
 
+// ServiceImpl を解析して Logic/LogicImpl（および LogicImpl 由来の Dao 連鎖）を追加します。
 def appendLogicsFromServiceImplJava = { Path serviceImplPath, String serviceImplJavaName ->
     String serviceImplText = serviceImplPath.toFile().getText('UTF-8')
     def logicNames = extractLogicLikeNames(serviceImplText)
@@ -420,16 +436,14 @@ def appendLogicsFromServiceImplJava = { Path serviceImplPath, String serviceImpl
         if (logicName.endsWith('Logic')) {
             String logicImplName = "${logicName}Impl"
             appendBeforeBySimpleJavaName(logicImplName, "${serviceImplJavaName} 由来 LogicImpl")
-            String logicImplAbs = resolveBySimpleJavaName(indexLines, logicImplName)
-            if (logicImplAbs != null) {
-                appendDaosFromLogicImplJava(Paths.get(logicImplAbs).normalize(), "${logicImplName}.java")
-            } else {
-                println "[extract][移行前] ${serviceImplJavaName} 由来 LogicImpl は未ヒットのため、Dao 解析はスキップ: ${logicImplName}.java"
+            parseJavaIfResolvable(logicImplName, "${serviceImplJavaName} 由来 LogicImpl は未ヒットのため、Dao 解析はスキップ") { Path logicImplPathResolved ->
+                appendDaosFromLogicImplJava(logicImplPathResolved, "${logicImplName}.java")
             }
         }
     }
 }
 
+// Action/ActionBase を解析して Service/ServiceImpl（および ServiceImpl 由来の Logic 連鎖）を追加します。
 def appendServicesFromActionJava = { Path actionPath, String actionJavaName ->
     String actionText = actionPath.toFile().getText('UTF-8')
     def serviceNames = extractServiceLikeNames(actionText)
@@ -439,11 +453,8 @@ def appendServicesFromActionJava = { Path actionPath, String actionJavaName ->
         if (serviceName.endsWith('Service')) {
             String implName = "${serviceName}Impl"
             appendBeforeBySimpleJavaName(implName, "${actionJavaName} 由来 ServiceImpl")
-            String implAbs = resolveBySimpleJavaName(indexLines, implName)
-            if (implAbs != null) {
-                appendLogicsFromServiceImplJava(Paths.get(implAbs).normalize(), "${implName}.java")
-            } else {
-                println "[extract][移行前] ${actionJavaName} 由来 ServiceImpl は未ヒットのため、Logic 解析はスキップ: ${implName}.java"
+            parseJavaIfResolvable(implName, "${actionJavaName} 由来 ServiceImpl は未ヒットのため、Logic 解析はスキップ") { Path serviceImplPathResolved ->
+                appendLogicsFromServiceImplJava(serviceImplPathResolved, "${implName}.java")
             }
         }
     }
