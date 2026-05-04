@@ -9,7 +9,10 @@ import java.nio.file.Paths;
 import java.util.Properties;
 
 /**
- * {@code ~/migration-diff-tools/ui-state.xml} にテキスト入力を保持（UTF-8 XML Properties）。
+ * 入力フィールドや {@link javax.swing.JSplitPane} の分割比率などを永続化する（UTF-8 XML Properties）。
+ *
+ * <p>保存先は {@link #stateFile()}（Windows では環境変数 {@code USERPROFILE} 直下の {@code migration-diff-tools/ui-state.xml} 相当）。
+ * DIFF 対象パスまわりでは {@link #K_BEFORE_DIFF_PATH_SHAPE} と {@link #K_DIFF_PATH_SHAPE_MODE} が対になります。
  */
 public final class UiStateStore {
 

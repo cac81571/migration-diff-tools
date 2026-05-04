@@ -5,6 +5,7 @@ import com.formdev.flatlaf.FlatLightLaf;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 
+/** エントリポイント: FlatLaf を適用して {@link MigrationDiffToolFrame} を起動する。 */
 public final class MigrationDiffToolApp {
 
     private MigrationDiffToolApp() {}

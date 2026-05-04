@@ -20,11 +20,15 @@ import java.util.Objects;
  * {@link UiStateStore#stateDirectory()} 直下の {@value #FILE_NAME} があれば優先し、無ければクラスパスの
  * {@code /before-copy-dest-diff-filename-rules.csv} を読む。
  *
+ * <p>DIFF <strong>対象パス</strong>の組み立て（ボタンとルール CSV 第1列のどちらを優先するか、移行前・移行後への共通適用）は
+ * {@link MigrationDiffToolFrame} が担当する。
+ *
  * <p>CSV（UTF-8、3列以上）各行:
  * <ul>
  *   <li>第1列 … {@code ファイル} または {@code フォルダ}（英語 {@code FILE} / {@code FOLDER} 可）。
- *       先頭から最初に一致した行の種別が「DIFF対象パス」の組み立てにも使われる（{@code フォルダ} はフォルダ列のみの相対パス、{@code ファイル} はファイル名＋フォルダ）。
- *       どのルールにも当たらない行はファイル行と同様にファイル名＋フォルダで組み立てる</li>
+ *       UI が CSV 優先モードのとき、移行前選択行で先頭一致したルールのこの列が<strong>移行前・移行後の両 DIFF 対象パス</strong>に共通適用される
+ *       （{@code フォルダ}=フォルダ列のみの相対パス、{@code ファイル}=ファイル名＋フォルダ）。
+ *       ボタン優先モードや不一致時のフォールバックはフレーム側</li>
  *   <li>第2列 … 照合パターン。{@code *}・{@code ?}・{@code [}・波括弧を含む場合は {@link PathMatcher} の {@code glob:}、
  *       含まない場合は完全一致（大文字小文字は区別しない）。
  *       どのルール種別でも<strong>ファイル名列</strong>（非空ならそのまま）と<strong>フォルダ列</strong>
