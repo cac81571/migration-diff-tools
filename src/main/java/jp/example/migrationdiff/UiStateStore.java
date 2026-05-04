@@ -22,6 +22,15 @@ public final class UiStateStore {
     public static final String K_BEFORE_TARGETS = "before.targetFilePaths";
     public static final String K_BEFORE_COPY_LIST = "before.copyDestList";
     public static final String K_BEFORE_DIFF_FOLDER = "before.diffFolder";
+    /**
+     * ルールCSVに一致しないときの DIFF対象パス形状（移行前／移行後の両方で共通）。
+     * {@code file}（ファイル名+フォルダ）／{@code folder}（フォルダ列のみ）
+     */
+    public static final String K_BEFORE_DIFF_PATH_SHAPE = "before.diffPathShape";
+    /**
+     * DIFF パス形状の優先: {@code buttons}=「ファイル」「フォルダ」ボタン / {@code csvBefore}=移行前選択行のルールCSV第1列を両DIFFに適用
+     */
+    public static final String K_DIFF_PATH_SHAPE_MODE = "diff.pathShapeMode";
 
     public static final String K_AFTER_PROJECT = "after.projectPath";
     public static final String K_AFTER_COPY_DEST = "after.copyDestPath";

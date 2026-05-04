@@ -79,10 +79,22 @@ public final class PathGridTables {
         if (rh <= 0) {
             rh = 16;
         }
-        table.setPreferredScrollableViewportSize(new Dimension(560, visibleRows * rh));
+        int rows = Math.max(1, visibleRows);
+        table.setPreferredScrollableViewportSize(new Dimension(560, rows * rh));
     }
 
+    /** {@link #newTable(int)} の既定見える行数 */
+    public static final int DEFAULT_PATH_GRID_VISIBLE_ROWS = 6;
+
+    /** 既定の見える行数で {@link #newTable(int)} を返す */
     public static JTable newTable() {
+        return newTable(DEFAULT_PATH_GRID_VISIBLE_ROWS);
+    }
+
+    /**
+     * スクロール時の推奨ビュー高さを {@code visibleRows} 行相当にする（レイアウトの縦バランス用）。
+     */
+    public static JTable newTable(int visibleRows) {
         DefaultTableModel model = new DefaultTableModel(new Object[]{"#", "ファイル名", "フォルダ"}, 0) {
             @Override
             public Class<?> getColumnClass(int columnIndex) {
@@ -115,7 +127,7 @@ public final class PathGridTables {
             scheduleGridSync(table);
         });
 
-        hintViewportHeight(table, 6);
+        hintViewportHeight(table, visibleRows);
         scheduleGridSync(table);
         return table;
     }

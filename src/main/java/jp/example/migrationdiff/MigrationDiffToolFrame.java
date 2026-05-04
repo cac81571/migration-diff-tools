@@ -13,6 +13,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.ListSelectionModel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
@@ -36,8 +37,6 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
-import java.awt.event.KeyAdapter;
-import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -140,6 +139,13 @@ public class MigrationDiffToolFrame extends JFrame {
     private static final int PATH_TABLES_SPLIT_PAD_ABOVE_DIVIDER = 6;
     private static final int PATH_TABLES_SPLIT_PAD_COPY_STRIP_TOP = 6;
 
+    /** コピー元フォルダ表の見える行数（従来6行相当から約3行分縮小） */
+    private static final int COPY_SOURCE_GRID_VISIBLE_ROWS = 3;
+    /** コピー先フォルダ表の見える行数（{@link PathGridTables#DEFAULT_PATH_GRID_VISIBLE_ROWS} 程度でウィンドウ縦を抑える） */
+    private static final int COPY_DEST_GRID_VISIBLE_ROWS = 6;
+    /** ログ {@link JTextArea#setRows(int)}（縦を抑えコピー先ブロックを相対的に広げる） */
+    private static final int LOG_TEXT_AREA_ROWS = 8;
+
     /** 入力セル・ボタン（やや狭め） */
     private static final Insets INSETS = new Insets(2, 3, 2, 3);
     /** ラベルは縦方向を最小に */
@@ -151,7 +157,10 @@ public class MigrationDiffToolFrame extends JFrame {
     private static final String DEFAULT_AFTER_COPY_DEST = "C:\\tmp\\移行後";
     private static final String DEFAULT_DIFF_OUTPUT_FOLDER = "C:\\tmp\\diff";
 
-    /** 全幅行のラベル幅を揃え、テキストフィールド開始 X を一致させる */
+    /**
+     * テキストボックス左の {@link #alignedLabelCell(String)} 用ラベル幅の最大＋余白。
+     * サンプルは alignedLabelCell に渡す文字列のみ（テーブル見出しや DIFF 見出し等は含めない）。
+     */
     private static final class LabelColumnMetrics {
         static final int WIDTH_PX = computeWidth();
 
@@ -167,18 +176,10 @@ public class MigrationDiffToolFrame extends JFrame {
                     "移行後 プロジェクト",
                     "移行前 コピー先",
                     "移行後 コピー先",
-                    "機能名",
-                    "移行前 対象パス",
-                    "移行後 対象パス",
-                    "移行前 コピー元フォルダ",
-                    "移行後 コピー元フォルダ",
-                    "移行前 コピー先フォルダ",
-                    "移行後 コピー先フォルダ",
                     "WinMergeパス",
+                    "機能名",
                     "DIFF出力フォルダ",
                     "DIFFファイル名",
-                    "移行前 DIFF対象パス",
-                    "移行後 DIFF対象パス",
             };
             for (String s : samples) {
                 probe.setText(s);
@@ -193,28 +194,34 @@ public class MigrationDiffToolFrame extends JFrame {
     private final JTextField tfBeforeProject = new JTextField();
     private final JTextField tfBeforeCopyDest = new JTextField();
     private final JTextField tfWinMerge = new JTextField();
-    private final JTextArea taBeforeAdditional = new JTextArea(4, 28);
-    private final JTable tableBeforeTargets = PathGridTables.newTable();
-    private final JTable tableBeforeCopyList = PathGridTables.newTable();
+    private final JTextArea taBeforeAdditional = new JTextArea(6, 28);
+    private final JTable tableBeforeTargets = PathGridTables.newTable(COPY_SOURCE_GRID_VISIBLE_ROWS);
+    private final JTable tableBeforeCopyList = PathGridTables.newTable(COPY_DEST_GRID_VISIBLE_ROWS);
     private final JTextField tfBeforeDiffFolder = new JTextField();
+    private final JButton btnBeforeDiffPathFile = new JButton("ファイル");
+    private final JButton btnBeforeDiffPathFolder = new JButton("フォルダ");
+    /**
+     * ルールCSVで当該行に一致がないときのフォールバック（{@code false}=ファイル名+フォルダ、{@code true}=フォルダ列のみ）。
+     * 「ファイル」「フォルダ」ボタンで設定。
+     */
+    private boolean beforeDiffPathFolderOnly;
+    /**
+     * {@code true} … 両DIFFの形状はボタンのみ参照（CSV第1列は無視）。
+     * {@code false} … 移行前の現在選択行で {@link BeforeCopyDestDiffFileNameRulesConfig#findFirstMatch} した第1列を両DIFFに共通適用（不一致時はボタンにフォールバック）。
+     */
+    private boolean diffPathShapeUseButtonsOnly = true;
 
     private final JTextField tfAfterProject = new JTextField();
     private final JTextField tfAfterCopyDest = new JTextField();
     private final JTextField tfFeatureName = new JTextField();
-    private final JTextArea taAfterAdditional = new JTextArea(4, 28);
-    private final JTable tableAfterTargets = PathGridTables.newTable();
-    private final JTable tableAfterCopyList = PathGridTables.newTable();
+    private final JTextArea taAfterAdditional = new JTextArea(6, 28);
+    private final JTable tableAfterTargets = PathGridTables.newTable(COPY_SOURCE_GRID_VISIBLE_ROWS);
+    private final JTable tableAfterCopyList = PathGridTables.newTable(COPY_DEST_GRID_VISIBLE_ROWS);
     /** コピー先グリッドのファイル名列フィルタ（移行前／移行後） */
     private final PlaceholderTextField tfCopyDestFilterBefore =
             new PlaceholderTextField(0, "ファイル名で絞り込み");
     private final PlaceholderTextField tfCopyDestFilterAfter =
             new PlaceholderTextField(0, "ファイル名で絞り込み");
-    /**
-     * コピー先テーブルで直近マウスが押された列（モデルインデックス）。
-     * {@link PathGridTables#COL_PATH} のとき DIFF 対象はフォルダのみ、それ以外は従来どおりファイルパス。
-     */
-    private int copyDestLeadModelColumnBefore = PathGridTables.COL_FILE_NAME;
-    private int copyDestLeadModelColumnAfter = PathGridTables.COL_FILE_NAME;
     private final JTextField tfAfterDiffFolder = new JTextField();
     /** ファイルDIFF／フォルダDIFF で共通利用（候補は {@link DiffFileNameConfig}） */
     private final DiffFileNameConfig diffFileNameConfig;
@@ -226,6 +233,8 @@ public class MigrationDiffToolFrame extends JFrame {
     private final ExtractScriptConfig extractScriptConfig;
     /** コピー先一覧下のフィルタプリセットボタン（{@link CopyDestFilterPresetConfig}） */
     private final CopyDestFilterPresetConfig copyDestFilterPresetConfig;
+    /** 移行前コピー先テーブル選択に応じた DIFF ファイル名（{@link BeforeCopyDestDiffFileNameRulesConfig}） */
+    private final BeforeCopyDestDiffFileNameRulesConfig beforeCopyDestDiffFileNameRulesConfig;
     private final JComboBox<String> comboExtractScript;
 
     private final JButton btnExtract = new JButton("抽出");
@@ -259,7 +268,7 @@ public class MigrationDiffToolFrame extends JFrame {
     public MigrationDiffToolFrame() {
         super("マイグレーションDIFFツール");
         setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
-        setMinimumSize(new Dimension(1300, 800));
+        setMinimumSize(new Dimension(1300, 680));
 
         groovyRunner = new GroovyScriptRunner(GroovyScriptRunner.resolveScriptsDirectory());
 
@@ -276,6 +285,8 @@ public class MigrationDiffToolFrame extends JFrame {
                 UiStateStore.stateDirectory().resolve(ExtractScriptConfig.FILE_NAME));
         copyDestFilterPresetConfig = CopyDestFilterPresetConfig.load(
                 UiStateStore.stateDirectory().resolve(CopyDestFilterPresetConfig.FILE_NAME));
+        beforeCopyDestDiffFileNameRulesConfig = BeforeCopyDestDiffFileNameRulesConfig.load(
+                UiStateStore.stateDirectory().resolve(BeforeCopyDestDiffFileNameRulesConfig.FILE_NAME));
         DefaultComboBoxModel<String> extractScriptModel = new DefaultComboBoxModel<>();
         for (String name : extractScriptConfig.getChoices()) {
             extractScriptModel.addElement(name);
@@ -330,6 +341,7 @@ public class MigrationDiffToolFrame extends JFrame {
         }
         taLog.setEditable(false);
         taLog.setLineWrap(false);
+        taLog.setRows(LOG_TEXT_AREA_ROWS);
 
         JPanel root = new JPanel(new BorderLayout());
         root.setBorder(BorderFactory.createEmptyBorder(8, 10, 10, 10));
@@ -338,13 +350,14 @@ public class MigrationDiffToolFrame extends JFrame {
         mainGrid.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 2));
 
         JScrollPane logScroll = new JScrollPane(taLog);
-        logScroll.setMinimumSize(new Dimension(80, 72));
+        int logLineH = Math.max(12, taLog.getFontMetrics(taLog.getFont()).getHeight());
+        logScroll.setMinimumSize(new Dimension(80, Math.max(40, 72 - 3 * logLineH)));
         logScroll.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createTitledBorder("ログ"),
                 logScroll.getBorder()));
 
         mainLogSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, mainGrid, logScroll);
-        mainLogSplit.setResizeWeight(0.78);
+        mainLogSplit.setResizeWeight(0.82);
         mainLogSplit.setContinuousLayout(true);
         mainLogSplit.setOneTouchExpandable(true);
         mainLogSplit.setBorder(null);
@@ -417,6 +430,10 @@ public class MigrationDiffToolFrame extends JFrame {
             PathGridTables.fillFromStoredMultiline(tableBeforeTargets, propOrEmpty(p, UiStateStore.K_BEFORE_TARGETS));
             PathGridTables.fillFromStoredMultiline(tableBeforeCopyList, propOrEmpty(p, UiStateStore.K_BEFORE_COPY_LIST));
             tfBeforeDiffFolder.setText(propOrEmpty(p, UiStateStore.K_BEFORE_DIFF_FOLDER));
+            beforeDiffPathFolderOnly =
+                    "folder".equalsIgnoreCase(propOrEmpty(p, UiStateStore.K_BEFORE_DIFF_PATH_SHAPE).trim());
+            String shapeMode = propOrEmpty(p, UiStateStore.K_DIFF_PATH_SHAPE_MODE).trim();
+            diffPathShapeUseButtonsOnly = shapeMode.isEmpty() || "buttons".equalsIgnoreCase(shapeMode);
 
             tfAfterProject.setText(propOrEmpty(p, UiStateStore.K_AFTER_PROJECT));
             tfAfterCopyDest.setText(nonBlankOr(propOrEmpty(p, UiStateStore.K_AFTER_COPY_DEST), DEFAULT_AFTER_COPY_DEST));
@@ -532,6 +549,8 @@ public class MigrationDiffToolFrame extends JFrame {
         p.setProperty(UiStateStore.K_BEFORE_TARGETS, PathGridTables.toStoredMultiline(tableBeforeTargets));
         p.setProperty(UiStateStore.K_BEFORE_COPY_LIST, PathGridTables.toStoredMultiline(tableBeforeCopyList));
         p.setProperty(UiStateStore.K_BEFORE_DIFF_FOLDER, tfBeforeDiffFolder.getText());
+        p.setProperty(UiStateStore.K_BEFORE_DIFF_PATH_SHAPE, beforeDiffPathFolderOnly ? "folder" : "file");
+        p.setProperty(UiStateStore.K_DIFF_PATH_SHAPE_MODE, diffPathShapeUseButtonsOnly ? "buttons" : "csvBefore");
 
         p.setProperty(UiStateStore.K_AFTER_PROJECT, tfAfterProject.getText());
         p.setProperty(UiStateStore.K_AFTER_COPY_DEST, tfAfterCopyDest.getText());
@@ -587,53 +606,43 @@ public class MigrationDiffToolFrame extends JFrame {
         return p;
     }
 
-    /** 「プロジェクト」「コピー先」を同一行に配置（各入力右端にフォルダボタン） */
+    /**
+     * 「プロジェクト」「コピー先」を同一行に配置（各入力右端にフォルダボタン）。
+     * 左右は {@link GridLayout} で等幅にし、移行前／移行後でテキストボックス幅がずれないようにする。
+     */
     private int addProjectAndCopyDestRow(JPanel p, int y,
             String leftLabel, JTextField leftField,
             String rightLabel, JTextField rightField) {
-        JPanel row = new JPanel(new GridBagLayout());
+        JPanel row = new JPanel(new GridLayout(1, 2, TWIN_GRID_COLUMN_GAP_PX, 0));
+        row.setOpaque(false);
+        row.add(buildLabeledPathFieldHalf(leftLabel, leftField));
+        row.add(buildLabeledPathFieldHalf(rightLabel, rightField));
+        return placeFullWidthInner(p, y, row);
+    }
+
+    /** ラベル（固定幅列）＋伸縮するパス入力＋エクスプローラボタンの 1 ブロック */
+    private JPanel buildLabeledPathFieldHalf(String labelText, JTextField field) {
+        JPanel strip = new JPanel(new GridBagLayout());
+        strip.setOpaque(false);
         GridBagConstraints c = new GridBagConstraints();
         c.gridy = 0;
-        c.insets = INSETS;
-
         c.gridx = 0;
         c.weightx = 0;
         c.fill = GridBagConstraints.NONE;
         c.anchor = GridBagConstraints.LINE_START;
         c.insets = LABEL_INSETS;
-        row.add(alignedLabelCell(leftLabel), c);
-
+        strip.add(alignedLabelCell(labelText), c);
         c.gridx = 1;
         c.weightx = 1.0;
         c.fill = GridBagConstraints.HORIZONTAL;
         c.insets = INSETS;
-        row.add(leftField, c);
-
+        strip.add(field, c);
         c.gridx = 2;
         c.weightx = 0;
         c.fill = GridBagConstraints.NONE;
         c.insets = INSETS;
-        row.add(explorerIconButton(leftField), c);
-
-        c.gridx = 3;
-        c.weightx = 0;
-        c.fill = GridBagConstraints.NONE;
-        c.insets = LABEL_INSETS;
-        row.add(alignedLabelCell(rightLabel), c);
-
-        c.gridx = 4;
-        c.weightx = 1.0;
-        c.fill = GridBagConstraints.HORIZONTAL;
-        c.insets = INSETS;
-        row.add(rightField, c);
-
-        c.gridx = 5;
-        c.weightx = 0;
-        c.fill = GridBagConstraints.NONE;
-        c.insets = INSETS;
-        row.add(explorerIconButton(rightField), c);
-
-        return placeFullWidthInner(p, y, row);
+        strip.add(explorerIconButton(field), c);
+        return strip;
     }
 
     /** 対象パス（テキスト）と、その下のコピー元／コピー先フォルダ {@link JSplitPane} を縦分割 */
@@ -644,7 +653,7 @@ public class MigrationDiffToolFrame extends JFrame {
         JSplitPane pathsInner = buildPathTablesSplitPane();
 
         namesTargetPathsSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, namesPanel, pathsInner);
-        namesTargetPathsSplit.setResizeWeight(0.22);
+        namesTargetPathsSplit.setResizeWeight(0.26);
         namesTargetPathsSplit.setContinuousLayout(true);
         namesTargetPathsSplit.setOneTouchExpandable(true);
         namesTargetPathsSplit.setBorder(null);
@@ -676,10 +685,10 @@ public class MigrationDiffToolFrame extends JFrame {
         gc.weightx = 1.0;
         gc.weighty = 0;
         gc.insets = LABEL_INSETS;
-        panel.add(new JLabel("移行前 対象パス"), gc);
+        panel.add(new JLabel("移行前 対象ファイル（パス または ファイル名）"), gc);
         gc.gridx = 3;
         gc.gridwidth = 3;
-        panel.add(new JLabel("移行後 対象パス"), gc);
+        panel.add(new JLabel("移行後 対象ファイル（パス または ファイル名）"), gc);
 
         gc.gridy = 1;
         gc.gridx = 0;
@@ -732,7 +741,7 @@ public class MigrationDiffToolFrame extends JFrame {
         lower.setMinimumSize(new Dimension(0, 96));
 
         pathTablesSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, upper, lower);
-        pathTablesSplit.setResizeWeight(0.5);
+        pathTablesSplit.setResizeWeight(0.40);
         pathTablesSplit.setContinuousLayout(true);
         pathTablesSplit.setOneTouchExpandable(true);
         pathTablesSplit.setBorder(null);
@@ -778,8 +787,6 @@ public class MigrationDiffToolFrame extends JFrame {
 
     /** フィルタ後の表示順で、移行前／移行後コピー先テーブルそれぞれの先頭行を選択する */
     private void selectFirstVisibleRowInCopyDestTables() {
-        copyDestLeadModelColumnBefore = PathGridTables.COL_FILE_NAME;
-        copyDestLeadModelColumnAfter = PathGridTables.COL_FILE_NAME;
         selectFirstVisibleRowIfAny(tableBeforeCopyList);
         selectFirstVisibleRowIfAny(tableAfterCopyList);
     }
@@ -926,11 +933,29 @@ public class MigrationDiffToolFrame extends JFrame {
 
         JPanel labelsRow = new JPanel(new GridLayout(1, 2, g, 0));
         labelsRow.setOpaque(false);
-        JPanel cellLbL = new JPanel(new BorderLayout());
+        JPanel cellLbL = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         cellLbL.setOpaque(false);
         cellLbL.setBorder(BorderFactory.createEmptyBorder(
                 LABEL_INSETS.top, LABEL_INSETS.left, LABEL_INSETS.bottom, LABEL_INSETS.right));
-        cellLbL.add(new JLabel("移行前 DIFF対象パス"), BorderLayout.WEST);
+        cellLbL.add(new JLabel("移行前 DIFF対象パス"));
+        btnBeforeDiffPathFile.setToolTipText(
+                "移行前・移行後とも「ファイル名+フォルダ」で DIFF パスを組み立てます（ボタン優先モード）");
+        btnBeforeDiffPathFolder.setToolTipText(
+                "移行前・移行後とも「フォルダ列のみ」で DIFF パスを組み立てます（ボタン優先モード）");
+        pinButtonWidth(btnBeforeDiffPathFile, 76);
+        pinButtonWidth(btnBeforeDiffPathFolder, 76);
+        cellLbL.add(btnBeforeDiffPathFile);
+        cellLbL.add(btnBeforeDiffPathFolder);
+        btnBeforeDiffPathFile.addActionListener(e -> {
+            diffPathShapeUseButtonsOnly = true;
+            beforeDiffPathFolderOnly = false;
+            applyBothDiffTargetsFromCurrentSelections();
+        });
+        btnBeforeDiffPathFolder.addActionListener(e -> {
+            diffPathShapeUseButtonsOnly = true;
+            beforeDiffPathFolderOnly = true;
+            applyBothDiffTargetsFromCurrentSelections();
+        });
         JPanel cellLbR = new JPanel(new BorderLayout());
         cellLbR.setOpaque(false);
         cellLbR.setBorder(BorderFactory.createEmptyBorder(
@@ -1115,51 +1140,32 @@ public class MigrationDiffToolFrame extends JFrame {
                 if (!(e.getSource() instanceof JTable src)) {
                     return;
                 }
-                int viewCol = src.columnAtPoint(e.getPoint());
                 int viewRow = src.rowAtPoint(e.getPoint());
-                if (viewCol < 0 || viewRow < 0) {
+                if (viewRow < 0) {
                     return;
                 }
-                int modelCol = src.convertColumnIndexToModel(viewCol);
                 if (src == tableBeforeCopyList) {
-                    copyDestLeadModelColumnBefore = modelCol;
                     if (src.isRowSelected(viewRow)) {
-                        final int lead = modelCol;
                         final int row = viewRow;
-                        SwingUtilities.invokeLater(() -> applyCopyDestViewRowToDiffPath(
-                                tableBeforeCopyList, tfBeforeCopyDest, tfBeforeDiffFolder, lead, row));
+                        SwingUtilities.invokeLater(() -> {
+                            diffPathShapeUseButtonsOnly = false;
+                            applyBeforeDiffFromViewRow(row);
+                            BeforeCopyDestDiffFileNameRulesConfig.Rule matched =
+                                    applyBeforeCopyDestDiffFileNameFromSelection(row);
+                            syncAfterCopyDestSelectionFromBefore(row, matched);
+                            applyAfterDiffFromSelectedRow();
+                        });
                     }
                 } else if (src == tableAfterCopyList) {
-                    copyDestLeadModelColumnAfter = modelCol;
                     if (src.isRowSelected(viewRow)) {
-                        final int lead = modelCol;
                         final int row = viewRow;
-                        SwingUtilities.invokeLater(() -> applyCopyDestViewRowToDiffPath(
-                                tableAfterCopyList, tfAfterCopyDest, tfAfterDiffFolder, lead, row));
+                        SwingUtilities.invokeLater(() -> applyAfterDiffFromViewRow(row));
                     }
                 }
             }
         };
         tableBeforeCopyList.addMouseListener(copyDestLeadColumnTracker);
         tableAfterCopyList.addMouseListener(copyDestLeadColumnTracker);
-        KeyAdapter copyDestKeyResetLeadColumn = new KeyAdapter() {
-            @Override
-            public void keyPressed(KeyEvent e) {
-                int k = e.getKeyCode();
-                if (k != KeyEvent.VK_UP && k != KeyEvent.VK_DOWN && k != KeyEvent.VK_PAGE_UP
-                        && k != KeyEvent.VK_PAGE_DOWN && k != KeyEvent.VK_HOME && k != KeyEvent.VK_END) {
-                    return;
-                }
-                Object src = e.getSource();
-                if (src == tableBeforeCopyList) {
-                    copyDestLeadModelColumnBefore = PathGridTables.COL_FILE_NAME;
-                } else if (src == tableAfterCopyList) {
-                    copyDestLeadModelColumnAfter = PathGridTables.COL_FILE_NAME;
-                }
-            }
-        };
-        tableBeforeCopyList.addKeyListener(copyDestKeyResetLeadColumn);
-        tableAfterCopyList.addKeyListener(copyDestKeyResetLeadColumn);
         tableBeforeCopyList.getSelectionModel().addListSelectionListener(this::onBeforeCopyDestSelectionChanged);
         tableAfterCopyList.getSelectionModel().addListSelectionListener(this::onAfterCopyDestSelectionChanged);
     }
@@ -1168,29 +1174,241 @@ public class MigrationDiffToolFrame extends JFrame {
         if (e.getValueIsAdjusting()) {
             return;
         }
-        applySelectedCopyDestToDiffPath(
-                tableBeforeCopyList, tfBeforeCopyDest, tfBeforeDiffFolder, copyDestLeadModelColumnBefore);
+        diffPathShapeUseButtonsOnly = false;
+        applySelectedCopyDestToDiffPath(tableBeforeCopyList, tfBeforeCopyDest, tfBeforeDiffFolder);
+        int sr = tableBeforeCopyList.getSelectedRow();
+        if (sr >= 0) {
+            BeforeCopyDestDiffFileNameRulesConfig.Rule matched = applyBeforeCopyDestDiffFileNameFromSelection(sr);
+            syncAfterCopyDestSelectionFromBefore(sr, matched);
+        }
+        applyAfterDiffFromSelectedRow();
+    }
+
+    /**
+     * 移行後「コピー先」を選択する。マッチしたルールの<strong>第4列</strong>のみを使う（
+     * {@link BeforeCopyDestDiffFileNameRulesConfig#expandDollarExpressions} 済み）。
+     * 移行後グリッド各行ではファイル名列・フォルダ列の両方を {@link BeforeCopyDestDiffFileNameRulesConfig#matchesAfterCopyDestSearch} する。
+     * ルールに当たらない・第4列が空・ヒット 0 件のときは移行後の選択は変更しない。
+     * <p>ヒット後は選択リスナーのタイミングでパスがずれることがあるため、{@code invokeLater} で移行後 DIFF を組み直す
+     * （形状は {@link #resolvedDiffPathShapeForBothSides()}）。
+     */
+    private void syncAfterCopyDestSelectionFromBefore(
+            int viewRow, BeforeCopyDestDiffFileNameRulesConfig.Rule matchedRule) {
+        if (viewRow < 0 || matchedRule == null) {
+            return;
+        }
+        String fn = Objects.toString(tableBeforeCopyList.getValueAt(viewRow, PathGridTables.COL_FILE_NAME), "");
+        String folder = Objects.toString(tableBeforeCopyList.getValueAt(viewRow, PathGridTables.COL_PATH), "");
+
+        String raw4 = matchedRule.afterCopyDestSearchNeedle();
+        String needle4 = BeforeCopyDestDiffFileNameRulesConfig.expandDollarExpressions(
+                raw4 == null ? "" : raw4, fn, folder).trim();
+        if (needle4.isEmpty()) {
+            if (debugBeforeCopyDiffRules()) {
+                logBeforeCopyDiffRulesLine("sync after: CSV column 4 empty after expand — skip selection");
+            }
+            return;
+        }
+        int h4 = selectAfterCopyDestRowsBySearchNeedle(needle4);
+        if (debugBeforeCopyDiffRules()) {
+            logBeforeCopyDiffRulesLine(String.format(Locale.ROOT,
+                    "sync after: CSV column 4 -> \"%s\" -> %d hit(s) (file+folder columns)",
+                    dbgOneLine(needle4), h4));
+        }
+        if (h4 <= 0) {
+            return;
+        }
+        SwingUtilities.invokeLater(this::applyAfterDiffFromSelectedRow);
+    }
+
+    /**
+     * 移行前コピー先テーブルの表示行に対し、{@link BeforeCopyDestDiffFileNameRulesConfig} の先頭一致ルールで
+     * DIFF ファイル名コンボを更新する（一致なしなら何もしない）。
+     * <p>デバッグ用に {@code [beforeCopyDiffRules]} プレフィックスでログへマッチング過程を出力する。
+     * {@code -Dmigration-diff-tools.debugBeforeCopyDiffRules=false} で無効化できる。
+     */
+    /** @return 適用したルール（なければ {@code null}） */
+    private BeforeCopyDestDiffFileNameRulesConfig.Rule applyBeforeCopyDestDiffFileNameFromSelection(int viewRow) {
+        boolean dbg = debugBeforeCopyDiffRules();
+        if (beforeCopyDestDiffFileNameRulesConfig.getRules().isEmpty()) {
+            if (dbg) {
+                logBeforeCopyDiffRulesLine("skip: rule list empty (" + BeforeCopyDestDiffFileNameRulesConfig.FILE_NAME + ")");
+            }
+            return null;
+        }
+        if (viewRow < 0) {
+            return null;
+        }
+        String fn = Objects.toString(tableBeforeCopyList.getValueAt(viewRow, PathGridTables.COL_FILE_NAME), "");
+        String folder = Objects.toString(tableBeforeCopyList.getValueAt(viewRow, PathGridTables.COL_PATH), "");
+        if (dbg) {
+            logBeforeCopyDiffRulesLine(String.format(Locale.ROOT,
+                    "evaluate viewRow=%d file=\"%s\" folder=\"%s\"",
+                    viewRow, dbgOneLine(fn), dbgOneLine(folder)));
+        }
+        int nRule = 0;
+        for (BeforeCopyDestDiffFileNameRulesConfig.Rule r : beforeCopyDestDiffFileNameRulesConfig.getRules()) {
+            nRule++;
+            boolean hit = BeforeCopyDestDiffFileNameRulesConfig.matches(r, fn, folder);
+            if (dbg) {
+                logBeforeCopyDiffRulesLine(String.format(Locale.ROOT,
+                        "rule #%d %s pattern=\"%s\" -> %s",
+                        nRule, r.kind(), dbgOneLine(r.matchRaw()), hit ? "MATCH (use this rule)" : "no"));
+            }
+            if (hit) {
+                String text = BeforeCopyDestDiffFileNameRulesConfig.expandTemplate(r, fn, folder);
+                if (dbg) {
+                    logBeforeCopyDiffRulesLine("expandTemplate -> \"" + dbgOneLine(text) + "\"");
+                }
+                applyDiffFileNameSelection(text);
+                return r;
+            }
+        }
+        if (dbg) {
+            logBeforeCopyDiffRulesLine("no rule matched (DIFF combo unchanged)");
+        }
+        return null;
+    }
+
+    private static boolean debugBeforeCopyDiffRules() {
+        return Boolean.parseBoolean(System.getProperty(
+                "migration-diff-tools.debugBeforeCopyDiffRules", "true"));
+    }
+
+    private void logBeforeCopyDiffRulesLine(String msg) {
+        taLog.append("[beforeCopyDiffRules] ");
+        taLog.append(msg);
+        taLog.append("\n");
+        taLog.setCaretPosition(taLog.getDocument().getLength());
+    }
+
+    private static String dbgOneLine(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replace('\r', ' ').replace('\n', ' ').replace('"', '\'');
+    }
+
+    /**
+     * 移行後コピー先テーブルで、{@code needle} がファイル名列またはフォルダ列のどちらかに一致する表示行をすべて選択する。
+     * 照合は {@link BeforeCopyDestDiffFileNameRulesConfig#matchesAfterCopyDestSearch}。
+     * {@code needle} が空なら {@code 0}（選択は変更しない）。ヒット件数を返す。
+     */
+    private int selectAfterCopyDestRowsBySearchNeedle(String needle) {
+        if (needle == null || needle.isBlank()) {
+            return 0;
+        }
+        List<Integer> hits = new ArrayList<>();
+        int n = tableAfterCopyList.getRowCount();
+        for (int vr = 0; vr < n; vr++) {
+            String afn = Objects.toString(tableAfterCopyList.getValueAt(vr, PathGridTables.COL_FILE_NAME), "");
+            String afolder = Objects.toString(tableAfterCopyList.getValueAt(vr, PathGridTables.COL_PATH), "");
+            if (BeforeCopyDestDiffFileNameRulesConfig.matchesAfterCopyDestSearch(needle, afn, afolder)) {
+                hits.add(vr);
+            }
+        }
+        if (hits.isEmpty()) {
+            return 0;
+        }
+        ListSelectionModel sm = tableAfterCopyList.getSelectionModel();
+        sm.setValueIsAdjusting(true);
+        try {
+            sm.clearSelection();
+            for (int r : hits) {
+                sm.addSelectionInterval(r, r);
+            }
+        } finally {
+            sm.setValueIsAdjusting(false);
+        }
+        int lead = hits.get(0);
+        tableAfterCopyList.scrollRectToVisible(tableAfterCopyList.getCellRect(lead, 0, true));
+        return hits.size();
     }
 
     private void onAfterCopyDestSelectionChanged(ListSelectionEvent e) {
         if (e.getValueIsAdjusting()) {
             return;
         }
-        applySelectedCopyDestToDiffPath(
-                tableAfterCopyList, tfAfterCopyDest, tfAfterDiffFolder, copyDestLeadModelColumnAfter);
+        applySelectedCopyDestToDiffPath(tableAfterCopyList, tfAfterCopyDest, tfAfterDiffFolder);
     }
 
-    private static void applySelectedCopyDestToDiffPath(
+    private void applySelectedCopyDestToDiffPath(
             JTable table,
             JTextField copyDestRootField,
-            JTextField diffTargetField,
-            int leadModelColumn) {
-        applyCopyDestViewRowToDiffPath(
-                table, copyDestRootField, diffTargetField, leadModelColumn, table.getSelectedRow());
+            JTextField diffTargetField) {
+        int sr = table.getSelectedRow();
+        if (sr < 0) {
+            return;
+        }
+        if (table == tableBeforeCopyList) {
+            applyBeforeDiffFromViewRow(sr);
+        } else {
+            applyAfterDiffFromViewRow(sr);
+        }
+    }
+
+    /**
+     * 移行前・移行後の DIFF 対象で共通に使うパス形状。
+     * ボタン優先モードなら {@link #beforeDiffPathFolderOnly} のみ。
+     * それ以外は<strong>移行前の現在選択行</strong>だけでルールCSVを評価し第1列を採用（不一致ならボタンにフォールバック）。
+     */
+    private BeforeCopyDestDiffFileNameRulesConfig.RowKind resolvedDiffPathShapeForBothSides() {
+        if (diffPathShapeUseButtonsOnly) {
+            return beforeDiffPathFolderOnly
+                    ? BeforeCopyDestDiffFileNameRulesConfig.RowKind.FOLDER
+                    : BeforeCopyDestDiffFileNameRulesConfig.RowKind.FILE;
+        }
+        int br = tableBeforeCopyList.getSelectedRow();
+        if (br < 0) {
+            return beforeDiffPathFolderOnly
+                    ? BeforeCopyDestDiffFileNameRulesConfig.RowKind.FOLDER
+                    : BeforeCopyDestDiffFileNameRulesConfig.RowKind.FILE;
+        }
+        String fn = Objects.toString(tableBeforeCopyList.getValueAt(br, PathGridTables.COL_FILE_NAME), "");
+        String folder = Objects.toString(tableBeforeCopyList.getValueAt(br, PathGridTables.COL_PATH), "");
+        BeforeCopyDestDiffFileNameRulesConfig.Rule matched =
+                beforeCopyDestDiffFileNameRulesConfig.findFirstMatch(fn, folder);
+        if (matched != null) {
+            return matched.kind();
+        }
+        return beforeDiffPathFolderOnly
+                ? BeforeCopyDestDiffFileNameRulesConfig.RowKind.FOLDER
+                : BeforeCopyDestDiffFileNameRulesConfig.RowKind.FILE;
+    }
+
+    /** 移行前「ファイル」「フォルダ」ボタンと同じ基準で、移行前・移行後の DIFF対象パスをまとめて更新する */
+    private void applyBothDiffTargetsFromCurrentSelections() {
+        applyBeforeDiffFromSelectedRow();
+        applyAfterDiffFromSelectedRow();
+    }
+
+    private void applyBeforeDiffFromSelectedRow() {
+        applyBeforeDiffFromViewRow(tableBeforeCopyList.getSelectedRow());
+    }
+
+    private void applyAfterDiffFromSelectedRow() {
+        applyAfterDiffFromViewRow(tableAfterCopyList.getSelectedRow());
+    }
+
+    private void applyBeforeDiffFromViewRow(int viewRow) {
+        if (viewRow < 0) {
+            return;
+        }
+        BeforeCopyDestDiffFileNameRulesConfig.RowKind shape = resolvedDiffPathShapeForBothSides();
+        applyCopyDestViewRowToDiffPath(tableBeforeCopyList, tfBeforeCopyDest, tfBeforeDiffFolder, viewRow, shape);
+    }
+
+    private void applyAfterDiffFromViewRow(int viewRow) {
+        if (viewRow < 0) {
+            return;
+        }
+        BeforeCopyDestDiffFileNameRulesConfig.RowKind shape = resolvedDiffPathShapeForBothSides();
+        applyCopyDestViewRowToDiffPath(tableAfterCopyList, tfAfterCopyDest, tfAfterDiffFolder, viewRow, shape);
     }
 
     /**
      * 表示行 {@code viewRow} を基準に DIFF 対象パスを更新する。
+     * {@code diffPathKind} は {@link #resolvedDiffPathShapeForBothSides()} で決めた共通形状。
      * 同一行が既に選ばれているときに列だけ変えた場合は {@link ListSelectionListener} が動かないため、
      * {@code mousePressed} からも呼ぶ。
      */
@@ -1198,17 +1416,19 @@ public class MigrationDiffToolFrame extends JFrame {
             JTable table,
             JTextField copyDestRootField,
             JTextField diffTargetField,
-            int leadModelColumn,
-            int viewRow) {
+            int viewRow,
+            BeforeCopyDestDiffFileNameRulesConfig.RowKind diffPathKind) {
         if (viewRow < 0) {
             return;
         }
+        Objects.requireNonNull(diffPathKind, "diffPathKind");
         Object vf = table.getValueAt(viewRow, PathGridTables.COL_FILE_NAME);
         Object vd = table.getValueAt(viewRow, PathGridTables.COL_PATH);
         String fn = vf == null ? "" : vf.toString();
         String folder = vd == null ? "" : vd.toString();
+        boolean folderOnlyRel = diffPathKind == BeforeCopyDestDiffFileNameRulesConfig.RowKind.FOLDER;
         String rel;
-        if (leadModelColumn == PathGridTables.COL_PATH) {
+        if (folderOnlyRel) {
             rel = PathGridTables.bindingRelativeFilePath("", folder).trim();
             if (rel.isEmpty()) {
                 rel = ".";
