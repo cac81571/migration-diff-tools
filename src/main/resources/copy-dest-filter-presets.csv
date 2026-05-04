@@ -1,0 +1,7 @@
+# コピー先テーブル直下の 1 行（ラベル＋ボタン）。ユーザ設定は %USERPROFILE%\migration-diff-tools\ 同名で上書き。
+# filterBefore / filterAfter は |（垂直バー）で複数語を区切ると OR（いずれかの部分一致で表示）。
+# stripLabel=行左のラベル（省略可）
+#stripLabel=フィルタ
+buttonLabel,filterBefore,filterAfter
+クリア,,
+Action,Action.java|ActionBase.java,Bean.java
