@@ -1,0 +1,13 @@
+# 移行前「コピー先」テーブルで行を選ぶと、先頭から一致した行の第3列を DIFF ファイル名に反映します。
+# ユーザ設定: %USERPROFILE%\migration-diff-tools\before-copy-dest-diff-filename-rules.csv
+# 第1列: ファイル / フォルダ は DIFF対象パスの組み立てとログ表示用（どちらの種別でも照合ロジックは同じ）。先頭一致の種別が DIFF対象にも効く（フォルダ=フォルダ列のみのルート解決、ファイル=ファイル名+フォルダ）。不一致行はファイル行相当。
+# 第2列: * ? [ または波括弧を含むとき glob（Java PathMatcher glob:）、含まないときは完全一致（大文字小文字は区別しない）。ファイル名列・フォルダ列の両方を試し、どちらかが一致すればそのルールにヒット。
+# 第3列: ${beforeFileBase} = ファイル名の拡張子前（ファイル名が空の行はフォルダの最終セグメントから）
+# 第4列（任意）: 移行後「コピー先」の行選択のみに使用（${beforeFileBase} / ${replace(...)} 可）。各行でファイル名列・フォルダ列の両方を照合（どちらか一致でヒット）。空・不一致なら移行後は選択しない。
+# 任意ヘッダー行: kind,match,diffFileName または kind,match,diffFileName,afterMatch
+#
+# 例（第4列: replace で Bean 名に寄せてから .java で検索。CSV では " を "" に）:
+FILE,"*Action.java","③アクション_ファイル_${beforeFileBase}.html","${replace(beforeFileBase,""Action"",""Bean"")}.java"
+FILE,"*ActionBase.java","③アクション_ファイル_${beforeFileBase}.html","${replace(beforeFileBase,""ActionBase"",""Bean"")}.java"
+FILE,"*-pages.xml","④共通_ファイル_${beforeFileBase}.html","${replace(beforeFileBase,""-pages"","".faces-config"")}.xml"
+FOLDER,"**/war/src/main/webapp",⑤画面_フォルダ.html,"**/src/main/webapp"
