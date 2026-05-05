@@ -49,6 +49,21 @@ String resolveBySimpleJavaName(List<String> lines, String simpleName) {
     return resolveAbsByFileName(lines, "${simpleName}.java")
 }
 /**
+ * pages.xml の本文から {@code view-id="..."} をすべて収集し、
+ * 拡張子が {@code .xhtml} のものだけを重複除去した順序で返します。
+ */
+List<String> collectXhtmlViewIdsFromPagesXml(String pagesXmlText) {
+    def viewIds = new LinkedHashSet()
+    def matcher = (pagesXmlText =~ /view-id\s*=\s*"([^"]*)"/)
+    while (matcher.find()) {
+        String v = matcher.group(1).trim()
+        if (v) {
+            viewIds.add(v)
+        }
+    }
+    return viewIds.findAll { String vid -> vid.toLowerCase().endsWith('.xhtml') } as List<String>
+}
+/**
  * 移行前抽出: Esam-pages.xml → xhtml / Action 連鎖（Service〜Mapper.xml）まで。
  */
 void extractBeforeMigration(
@@ -56,6 +71,7 @@ void extractBeforeMigration(
         Object extractUiBridge,
         Path projectRoot,
         List<String> indexLines) {
+    // pages.xml
     String pagesFileName = "Esam${feature}-pages.xml"
     String pagesAbs = resolveAbsByFileName(indexLines, pagesFileName)
     if (pagesAbs == null) {
@@ -64,18 +80,11 @@ void extractBeforeMigration(
     }
     Path pagesPath = Paths.get(pagesAbs).normalize()
     String relPages = normSlashes(projectRoot.relativize(pagesPath).toString())
+    // pages.xml を対象パスに追記
     extractUiBridge.appendBeforeAdditionalRelative(relPages)
     println "[extract][移行前] pages.xml を対象パスに追記（相対）: ${relPages}"
     String pagesText = pagesPath.toFile().getText('UTF-8')
-    def viewIds = new LinkedHashSet()
-    def matcher = (pagesText =~ /view-id\s*=\s*"([^"]*)"/)
-    while (matcher.find()) {
-        String v = matcher.group(1).trim()
-        if (v) {
-            viewIds.add(v)
-        }
-    }
-    def xhtmlIds = viewIds.findAll { String vid -> vid.toLowerCase().endsWith('.xhtml') }
+    List<String> xhtmlIds = collectXhtmlViewIdsFromPagesXml(pagesText)
     println "[extract][移行前] pages.xml から xhtml view-id ${xhtmlIds.size()} 件（重複除去後）"
     def addedBeforeRelatives = new LinkedHashSet()
     def appendBeforeOnce = { String relPath, String label ->
@@ -84,6 +93,7 @@ void extractBeforeMigration(
             return false
         }
         if (addedBeforeRelatives.add(normRel)) {
+            // xhtml を対象パスに追記
             extractUiBridge.appendBeforeAdditionalRelative(normRel)
             if (label) {
                 println "[extract][移行前] ${label} を対象パスに追記（相対）: ${normRel}"
@@ -383,6 +393,7 @@ void main() {
     println "[extract] 移行後パス一覧ファイル=${afterProjectPathIndexFile ?: ''}"
     println "[extract] 移行後 コピー元パス（現在の入力・抽出では未変更）:"
     println(afterTargetFilePaths ?: '(空)')
+    // 機能名
     String feature = (afterFeatureName ?: '').trim()
     if (!feature) {
         throw new IllegalStateException('機能名が空です')
@@ -390,10 +401,12 @@ void main() {
     if (!binding.hasVariable('extractUi')) {
         throw new IllegalStateException('extractUi バインドがありません')
     }
+    // extractUiBridge
     def extractUiBridge = binding.getVariable('extractUi')
     if (extractUiBridge == null) {
         throw new IllegalStateException('extractUi が null です')
     }
+    // 移行前プロジェクト
     Path projectRoot = Paths.get((beforeProjectPath ?: '').trim()).normalize().toAbsolutePath()
     if (!Files.isDirectory(projectRoot)) {
         throw new IllegalStateException("移行前プロジェクトがフォルダではありません: ${projectRoot}")
@@ -402,11 +415,18 @@ void main() {
     if (!Files.isRegularFile(indexPath)) {
         throw new IllegalStateException("移行前パス一覧がありません: ${indexPath}")
     }
+    // 移行前パス一覧ファイル
     List<String> indexLines = Files.readAllLines(indexPath, StandardCharsets.UTF_8)
             .collect { it.trim() }
             .findAll { !it.isEmpty() }
+    // 移行前抽出
     extractBeforeMigration(feature, extractUiBridge, projectRoot, indexLines)
+    // 移行後抽出
     extractAfterMigration(feature, extractUiBridge)
 }
+
+// 抽出メイン処理
 main()
+
+// 戻り値
 null
