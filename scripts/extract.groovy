@@ -11,6 +11,9 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import groovy.xml.XmlSlurper
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 /** パス表記を URL 風スラッシュに正規化します。 */
 String normSlashes(String s) {
     return s.replace('\\', '/').trim()
@@ -54,14 +57,86 @@ String resolveBySimpleJavaName(List<String> lines, String simpleName) {
  */
 List<String> collectXhtmlViewIdsFromPagesXml(String pagesXmlText) {
     def viewIds = new LinkedHashSet()
-    def matcher = (pagesXmlText =~ /view-id\s*=\s*"([^"]*)"/)
-    while (matcher.find()) {
-        String v = matcher.group(1).trim()
-        if (v) {
-            viewIds.add(v)
+    try {
+        def root = new XmlSlurper(false, false).parseText(pagesXmlText)
+        root.'**'.each { node ->
+            def attrs = node.attributes()
+            String viewId = attrs['view-id']?.toString()?.trim()
+            if (viewId && viewId.toLowerCase().endsWith('.xhtml')) {
+                viewIds.add(viewId)
+            }
         }
+    } catch (Exception ex) {
+        println "[extract][移行前] pages.xml の XmlSlurper 解析に失敗: ${ex.class.simpleName}"
     }
     return viewIds.findAll { String vid -> vid.toLowerCase().endsWith('.xhtml') } as List<String>
+}
+
+String extractBeanNameFromEl(String expression) {
+    String exp = expression?.trim()
+    if (!exp) {
+        return null
+    }
+    def m = (exp =~ /#\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*}/)
+    return m.find() ? m.group(1)?.trim() : null
+}
+
+List<String> collectActionNamesFromPagesXml(String pagesXmlText) {
+    def actionNames = new LinkedHashSet()
+    try {
+        def root = new XmlSlurper(false, false).parseText(pagesXmlText)
+        root.'**'.each { node ->
+            def attrs = node.attributes()
+            ['execute', 'from-action'].each { String attrName ->
+                String exp = attrs[attrName]?.toString()?.trim()
+                String bean = extractBeanNameFromEl(exp)
+                if (bean) {
+                    actionNames.add(bean)
+                }
+            }
+        }
+    } catch (Exception ex) {
+        println "[extract][移行前] pages.xml の action 解析に失敗: ${ex.class.simpleName}"
+    }
+    return actionNames as List<String>
+}
+
+List<String> collectXhtmlViewIdsFromFacesConfigXml(String facesXmlText) {
+    def viewIds = new LinkedHashSet()
+    try {
+        def root = new XmlSlurper(false, false).parseText(facesXmlText)
+        root.'**'.findAll { node ->
+            String name = node.name()?.toString()
+            return name == 'from-view-id' || name == 'to-view-id'
+        }.each { node ->
+            String view = node.text()?.trim()
+            if (view && view.toLowerCase().endsWith('.xhtml')) {
+                String key = normKey(view)
+                if (key) {
+                    viewIds.add(key)
+                }
+            }
+        }
+    } catch (Exception ex) {
+        println "[extract][移行後] faces-config の view-id 解析に失敗: ${ex.class.simpleName}"
+    }
+    return viewIds as List<String>
+}
+
+List<String> collectBeanNamesFromFacesConfigXml(String facesXmlText) {
+    def beanNames = new LinkedHashSet()
+    try {
+        def root = new XmlSlurper(false, false).parseText(facesXmlText)
+        root.'**'.findAll { it.name()?.toString() == 'from-action' }.each { node ->
+            String bean = extractBeanNameFromEl(node.text())
+            if (bean) {
+                beanNames.add(bean)
+            }
+        }
+    } catch (Exception ex) {
+        println "[extract][移行後] faces-config の from-action 解析に失敗: ${ex.class.simpleName}"
+    }
+    return beanNames as List<String>
 }
 /**
  * 移行前抽出: Esam-pages.xml → xhtml / Action 連鎖（Service〜Mapper.xml）まで。
@@ -87,6 +162,7 @@ void extractBeforeMigration(
     List<String> xhtmlIds = collectXhtmlViewIdsFromPagesXml(pagesText)
     println "[extract][移行前] pages.xml から xhtml view-id ${xhtmlIds.size()} 件（重複除去後）"
     def addedBeforeRelatives = new LinkedHashSet()
+    // xhtml を対象パスに追記するための関数
     def appendBeforeOnce = { String relPath, String label ->
         String normRel = normSlashes(relPath ?: '')
         if (!normRel) {
@@ -105,6 +181,7 @@ void extractBeforeMigration(
         }
         return false
     }
+    // xhtml を対象パスに追記
     for (String vidRaw : xhtmlIds) {
         String key = normKey(vidRaw)
         if (!key) {
@@ -127,15 +204,8 @@ void extractBeforeMigration(
             println "[extract][移行前] xhtml はパス一覧に未ヒット: ${vidRaw}"
         }
     }
-    def actionNames = new LinkedHashSet()
-    def actionPattern = ~/(?:execute|from-action)\s*=\s*"\s*#\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*}"/
-    def actionMatcher = (pagesText =~ actionPattern)
-    while (actionMatcher.find()) {
-        String action = actionMatcher.group(1)?.trim()
-        if (action) {
-            actionNames.add(action)
-        }
-    }
+    // action 名を収集
+    List<String> actionNames = collectActionNamesFromPagesXml(pagesText)
     println "[extract][移行前] pages.xml から action 名 ${actionNames.size()} 件（重複除去後）"
     // 単純クラス名を移行前対象へ追加（未ヒット時はファイル名のみ）。
     def appendBeforeBySimpleJavaName = { String simpleName, String label ->
@@ -150,6 +220,7 @@ void extractBeforeMigration(
             println "[extract][移行前] ${label} はインデックス未ヒットのためファイル名で追記: ${javaFileName}"
         }
     }
+    // ファイル名を対象パスに追記
     def appendBeforeByFileName = { String fileName, String label ->
         String abs = resolveAbsByFileName(indexLines, fileName)
         if (abs != null) {
@@ -161,6 +232,7 @@ void extractBeforeMigration(
             println "[extract][移行前] ${label} はインデックス未ヒットのためファイル名で追記: ${fileName}"
         }
     }
+    // Java ファイルを対象パスに追記
     def parseJavaIfResolvable = { String simpleName, String skipReason, Closure onResolved ->
         String abs = resolveBySimpleJavaName(indexLines, simpleName)
         if (abs != null) {
@@ -169,12 +241,12 @@ void extractBeforeMigration(
             println "[extract][移行前] ${skipReason}: ${simpleName}.java"
         }
     }
+    // JavaParser で Java ファイルから Type 名を収集
     def extractTypeNamesBySuffixes = { String javaText, List<String> targetSuffixes ->
         def names = new LinkedHashSet()
         if (!javaText) {
             return names
         }
-        def suffixPattern = targetSuffixes.collect { java.util.regex.Pattern.quote(it) }.join('|')
         def normalizeToSimpleType = { String raw ->
             String n = raw?.trim()
             if (!n) {
@@ -195,41 +267,48 @@ void extractBeforeMigration(
             }
             return n
         }
-        def importMatcher = (javaText =~ /import\s+([A-Za-z0-9_$.]+(?:${suffixPattern}))\s*;/)
-        while (importMatcher.find()) {
-            String n = normalizeToSimpleType(importMatcher.group(1))
-            if (n) {
-                names.add(n)
+
+        try {
+            def unit = StaticJavaParser.parse(javaText)
+
+            // import 文から型名を収集（例: import a.b.CccService;）
+            unit.imports.each { imp ->
+                String n = normalizeToSimpleType(imp.nameAsString)
+                if (n) {
+                    names.add(n)
+                }
             }
-        }
-        def upperTypeMatcher = (javaText =~ /\b([A-Z][A-Za-z0-9_]*(?:${suffixPattern}))\b/)
-        while (upperTypeMatcher.find()) {
-            String n = normalizeToSimpleType(upperTypeMatcher.group(1))
-            if (n) {
-                names.add(n)
+
+            // AST 上の参照型から型名を収集（フィールド・引数・戻り値・new など）
+            unit.findAll(ClassOrInterfaceType).each { ClassOrInterfaceType t ->
+                String n = normalizeToSimpleType(t.nameAsString)
+                if (n) {
+                    names.add(n)
+                }
             }
-        }
-        def beanLikeMatcher = (javaText =~ /\b([a-z][A-Za-z0-9_]*(?:${suffixPattern}))\b/)
-        while (beanLikeMatcher.find()) {
-            String n = normalizeToSimpleType(beanLikeMatcher.group(1))
-            if (n) {
-                names.add(n)
-            }
+        } catch (Exception ex) {
+            // パース不能なソースでは後続処理を継続し、空集合を返す
+            println "[extract][移行前] JavaParser 解析失敗（型抽出をスキップ）: ${ex.class.simpleName}"
         }
         return names
     }
+    // Service 名を収集
     def extractServiceLikeNames = { String javaText ->
         extractTypeNamesBySuffixes(javaText, ['WebDto', 'ServiceInDto', 'ServiceOutDto', 'Service'])
     }
+    // Logic 名を収集
     def extractLogicLikeNames = { String javaText ->
         extractTypeNamesBySuffixes(javaText, ['LogicInDto', 'LogicOutDto', 'Logic'])
     }
+    // Dao 名を収集
     def extractDaoLikeNames = { String javaText ->
         extractTypeNamesBySuffixes(javaText, ['Dao'])
     }
+    // SqlClient 名を収集
     def extractSqlClientLikeNames = { String javaText ->
         extractTypeNamesBySuffixes(javaText, ['SqlClient'])
     }
+    // DaoImpl から SqlClient 名を収集
     def appendSqlClientsFromDaoImplJava = { Path daoImplPath, String daoImplJavaName ->
         String daoImplText = daoImplPath.toFile().getText('UTF-8')
         def sqlClientNames = extractSqlClientLikeNames(daoImplText)
@@ -242,6 +321,7 @@ void extractBeforeMigration(
             }
         }
     }
+    // LogicImpl から Dao 名を収集
     def appendDaosFromLogicImplJava = { Path logicImplPath, String logicImplJavaName ->
         String logicImplText = logicImplPath.toFile().getText('UTF-8')
         def daoNames = extractDaoLikeNames(logicImplText)
@@ -257,6 +337,7 @@ void extractBeforeMigration(
             }
         }
     }
+    // ServiceImpl から Logic 名を収集
     def appendLogicsFromServiceImplJava = { Path serviceImplPath, String serviceImplJavaName ->
         String serviceImplText = serviceImplPath.toFile().getText('UTF-8')
         def logicNames = extractLogicLikeNames(serviceImplText)
@@ -272,6 +353,7 @@ void extractBeforeMigration(
             }
         }
     }
+    // Action から Service 名を収集
     def appendServicesFromActionJava = { Path actionPath, String actionJavaName ->
         String actionText = actionPath.toFile().getText('UTF-8')
         def serviceNames = extractServiceLikeNames(actionText)
@@ -287,6 +369,7 @@ void extractBeforeMigration(
             }
         }
     }
+    // Action を対象パスに追記
     for (String actionName : actionNames) {
         String head = capitalizeFirst(actionName)
         for (String actionJavaName : ["${head}.java", "${head}Base.java"]) {
@@ -330,17 +413,7 @@ void extractAfterMigration(String feature, Object extractUiBridge) {
     extractUiBridge.appendAfterAdditionalRelative(relFaces)
     println "[extract][移行後] faces-config を対象パスに追記（相対）: ${relFaces}"
     String facesText = facesPath.toFile().getText('UTF-8')
-    def afterViewIds = new LinkedHashSet()
-    def viewIdMatcher = (facesText =~ /<(?:from-view-id|to-view-id)>\s*(.*?)\s*<\/(?:from-view-id|to-view-id)>/)
-    while (viewIdMatcher.find()) {
-        String viewRaw = viewIdMatcher.group(1)?.trim()
-        if (viewRaw && viewRaw.toLowerCase().endsWith('.xhtml')) {
-            String key = normKey(viewRaw)
-            if (key) {
-                afterViewIds.add(key)
-            }
-        }
-    }
+    List<String> afterViewIds = collectXhtmlViewIdsFromFacesConfigXml(facesText)
     println "[extract][移行後] faces-config から xhtml view-id ${afterViewIds.size()} 件（重複除去後）"
     for (String key : afterViewIds) {
         String xhtmlAbs = afterIndexLines.find { line ->
@@ -361,14 +434,7 @@ void extractAfterMigration(String feature, Object extractUiBridge) {
             println "[extract][移行後] xhtml はパス一覧に未ヒット: ${key}"
         }
     }
-    def beanNames = new LinkedHashSet()
-    def fromActionMatcher = (facesText =~ /<from-action>\s*#\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*}\s*<\/from-action>/)
-    while (fromActionMatcher.find()) {
-        String bean = fromActionMatcher.group(1)?.trim()
-        if (bean) {
-            beanNames.add(bean)
-        }
-    }
+    List<String> beanNames = collectBeanNamesFromFacesConfigXml(facesText)
     println "[extract][移行後] faces-config から Bean 名 ${beanNames.size()} 件（重複除去後）"
     for (String beanName : beanNames) {
         String beanJava = "${capitalizeFirst(beanName)}.java"
