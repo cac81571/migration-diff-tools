@@ -199,6 +199,7 @@ void extractBeforeMigration(
         if (hitLine != null) {
             Path hitPath = Paths.get(hitLine).normalize()
             String relOut = normSlashes(projectRoot.relativize(hitPath).toString())
+            // xhtml を対象パスに追記
             appendBeforeOnce(relOut, 'xhtml')
         } else {
             println "[extract][移行前] xhtml はパス一覧に未ヒット: ${vidRaw}"
@@ -436,16 +437,168 @@ void extractAfterMigration(String feature, Object extractUiBridge) {
     }
     List<String> beanNames = collectBeanNamesFromFacesConfigXml(facesText)
     println "[extract][移行後] faces-config から Bean 名 ${beanNames.size()} 件（重複除去後）"
+    def addedAfterRelatives = new LinkedHashSet()
+    // 相対パスを移行後対象へ重複なしで追加
+    def appendAfterOnce = { String relPath, String label ->
+        String normRel = normSlashes(relPath ?: '')
+        if (!normRel) {
+            return false
+        }
+        if (addedAfterRelatives.add(normRel)) {
+            extractUiBridge.appendAfterAdditionalRelative(normRel)
+            if (label) {
+                println "[extract][移行後] ${label} を対象パスに追記（相対）: ${normRel}"
+            }
+            return true
+        }
+        if (label) {
+            println "[extract][移行後] ${label} は重複のため追記スキップ: ${normRel}"
+        }
+        return false
+    }
+    // 単純クラス名を移行後対象へ追加（未ヒット時はファイル名のみ）。
+    def appendAfterBySimpleJavaName = { String simpleName, String label ->
+        String javaFileName = "${simpleName}.java"
+        String abs = resolveBySimpleJavaName(afterIndexLines, simpleName)
+        if (abs != null) {
+            Path p = Paths.get(abs).normalize()
+            String rel = normSlashes(afterProjectRoot.relativize(p).toString())
+            appendAfterOnce(rel, label)
+        } else {
+            appendAfterOnce(javaFileName, label)
+            println "[extract][移行後] ${label} はインデックス未ヒットのためファイル名で追記: ${javaFileName}"
+        }
+    }
+    // ファイル名を移行後対象へ追加（未ヒット時はファイル名のみ）。
+    def appendAfterByFileName = { String fileName, String label ->
+        String abs = resolveAbsByFileName(afterIndexLines, fileName)
+        if (abs != null) {
+            Path p = Paths.get(abs).normalize()
+            String rel = normSlashes(afterProjectRoot.relativize(p).toString())
+            appendAfterOnce(rel, label)
+        } else {
+            appendAfterOnce(fileName, label)
+            println "[extract][移行後] ${label} はインデックス未ヒットのためファイル名で追記: ${fileName}"
+        }
+    }
+    // Java が解決できる場合のみ解析処理を実行
+    def parseAfterJavaIfResolvable = { String simpleName, String skipReason, Closure onResolved ->
+        String abs = resolveBySimpleJavaName(afterIndexLines, simpleName)
+        if (abs != null) {
+            onResolved(Paths.get(abs).normalize())
+        } else {
+            println "[extract][移行後] ${skipReason}: ${simpleName}.java"
+        }
+    }
+    // JavaParser で Java ファイルから Type 名を収集
+    def extractTypeNamesBySuffixes = { String javaText, List<String> targetSuffixes ->
+        def names = new LinkedHashSet()
+        if (!javaText) {
+            return names
+        }
+        def normalizeToSimpleType = { String raw ->
+            String n = raw?.trim()
+            if (!n) {
+                return null
+            }
+            int dot = n.lastIndexOf('.')
+            if (dot >= 0) {
+                n = n.substring(dot + 1)
+            }
+            if (!(n ==~ /[A-Za-z_][A-Za-z0-9_]*/)) {
+                return null
+            }
+            if (!targetSuffixes.any { s -> n.endsWith(s) }) {
+                return null
+            }
+            if (!(n[0] ==~ /[A-Z]/)) {
+                n = n.substring(0, 1).toUpperCase() + n.substring(1)
+            }
+            return n
+        }
+        try {
+            def unit = StaticJavaParser.parse(javaText)
+            unit.imports.each { imp ->
+                String n = normalizeToSimpleType(imp.nameAsString)
+                if (n) {
+                    names.add(n)
+                }
+            }
+            unit.findAll(ClassOrInterfaceType).each { ClassOrInterfaceType t ->
+                String n = normalizeToSimpleType(t.nameAsString)
+                if (n) {
+                    names.add(n)
+                }
+            }
+        } catch (Exception ex) {
+            println "[extract][移行後] JavaParser 解析失敗（型抽出をスキップ）: ${ex.class.simpleName}"
+        }
+        return names
+    }
+    def extractServiceLikeNames = { String javaText ->
+        extractTypeNamesBySuffixes(javaText, ['WebDto', 'ServiceInDto', 'ServiceOutDto', 'Service'])
+    }
+    def extractDaoLikeNames = { String javaText ->
+        extractTypeNamesBySuffixes(javaText, ['Dao'])
+    }
+    def extractSqlClientLikeNames = { String javaText ->
+        extractTypeNamesBySuffixes(javaText, ['SqlClient'])
+    }
+    // DaoImpl から SqlClient 名を収集（移行後 MapperXML は XxxSqlClient.xml）
+    def appendAfterSqlClientsFromDaoImplJava = { Path daoImplPath, String daoImplJavaName ->
+        String daoImplText = daoImplPath.toFile().getText('UTF-8')
+        def sqlClientNames = extractSqlClientLikeNames(daoImplText)
+        println "[extract][移行後] ${daoImplJavaName} から SqlClient 名 ${sqlClientNames.size()} 件（重複除去後）"
+        for (String sqlClientName : sqlClientNames) {
+            appendAfterBySimpleJavaName(sqlClientName, "${daoImplJavaName} 由来 SqlClient")
+            if (sqlClientName.endsWith('SqlClient')) {
+                appendAfterByFileName("${sqlClientName}.xml", "${daoImplJavaName} 由来 MapperXML")
+            }
+        }
+    }
+    // ServiceImpl から Dao 名を収集（移行後は Logic なし）
+    def appendAfterDaosFromServiceImplJava = { Path serviceImplPath, String serviceImplJavaName ->
+        String serviceImplText = serviceImplPath.toFile().getText('UTF-8')
+        def daoNames = extractDaoLikeNames(serviceImplText)
+        println "[extract][移行後] ${serviceImplJavaName} から Dao 名 ${daoNames.size()} 件（重複除去後）"
+        for (String daoName : daoNames) {
+            appendAfterBySimpleJavaName(daoName, "${serviceImplJavaName} 由来 Dao")
+            if (daoName.endsWith('Dao')) {
+                String daoImplName = "${daoName}Impl"
+                appendAfterBySimpleJavaName(daoImplName, "${serviceImplJavaName} 由来 DaoImpl")
+                parseAfterJavaIfResolvable(daoImplName, "${serviceImplJavaName} 由来 DaoImpl は未ヒットのため、SqlClient 解析はスキップ") { Path daoImplPathResolved ->
+                    appendAfterSqlClientsFromDaoImplJava(daoImplPathResolved, "${daoImplName}.java")
+                }
+            }
+        }
+    }
+    // Bean から Service 名を収集
+    def appendAfterServicesFromBeanJava = { Path beanPath, String beanJavaName ->
+        String beanText = beanPath.toFile().getText('UTF-8')
+        def serviceNames = extractServiceLikeNames(beanText)
+        println "[extract][移行後] ${beanJavaName} から WebDto/ServiceInDto/ServiceOutDto/Service 名 ${serviceNames.size()} 件（重複除去後）"
+        for (String serviceName : serviceNames) {
+            appendAfterBySimpleJavaName(serviceName, "${beanJavaName} 由来 Service")
+            if (serviceName.endsWith('Service')) {
+                String serviceImplName = "${serviceName}Impl"
+                appendAfterBySimpleJavaName(serviceImplName, "${beanJavaName} 由来 ServiceImpl")
+                parseAfterJavaIfResolvable(serviceImplName, "${beanJavaName} 由来 ServiceImpl は未ヒットのため、Dao 解析はスキップ") { Path serviceImplPathResolved ->
+                    appendAfterDaosFromServiceImplJava(serviceImplPathResolved, "${serviceImplName}.java")
+                }
+            }
+        }
+    }
     for (String beanName : beanNames) {
         String beanJava = "${capitalizeFirst(beanName)}.java"
         String beanAbs = resolveAbsByFileName(afterIndexLines, beanJava)
         if (beanAbs != null) {
             Path beanPath = Paths.get(beanAbs).normalize()
             String relBean = normSlashes(afterProjectRoot.relativize(beanPath).toString())
-            extractUiBridge.appendAfterAdditionalRelative(relBean)
-            println "[extract][移行後] Bean を対象パスに追記（相対）: ${relBean}"
+            appendAfterOnce(relBean, 'Bean')
+            appendAfterServicesFromBeanJava(beanPath, beanJava)
         } else {
-            println "[extract][移行後] Bean Java はパス一覧に未ヒット: ${beanJava}"
+            appendAfterBySimpleJavaName(capitalizeFirst(beanName), 'Bean')
+            println "[extract][移行後] Bean Java はパス一覧に未ヒットのため、ソース解析はスキップ: ${beanJava}"
         }
     }
 }
