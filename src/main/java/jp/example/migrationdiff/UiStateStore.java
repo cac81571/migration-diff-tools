@@ -11,7 +11,7 @@ import java.util.Properties;
 /**
  * 入力フィールドや {@link javax.swing.JSplitPane} の分割比率などを永続化する（UTF-8 XML Properties）。
  *
- * <p>保存先は {@link #stateFile()}（Windows では環境変数 {@code USERPROFILE} 直下の {@code migration-diff-tools/ui-state.xml} 相当）。
+ * <p>保存先は {@link #stateFile()}（実行時ワークフォルダ {@code user.dir} 直下の {@code migration-diff-tools/ui-state.xml}）。
  * DIFF 対象パスまわりでは {@link #K_BEFORE_DIFF_PATH_SHAPE} と {@link #K_DIFF_PATH_SHAPE_MODE} が対になります。
  */
 public final class UiStateStore {
@@ -46,6 +46,8 @@ public final class UiStateStore {
     public static final String K_WINMERGE_PATH = "winMerge.path";
     public static final String K_DIFF_OUTPUT_FOLDER = "diff.outputFolder";
     public static final String K_DIFF_FILE_NAME = "diff.fileName";
+    /** DIFF ファイル名コンボの入力履歴（改行区切り） */
+    public static final String K_DIFF_FILE_NAME_HISTORY = "diff.fileNameHistory";
 
     /** 抽出で実行する Groovy ファイル名（例: extract.groovy） */
     public static final String K_EXTRACT_SCRIPT = "extract.scriptFile";
@@ -59,8 +61,13 @@ public final class UiStateStore {
 
     private UiStateStore() {}
 
+    /** 実行時ワークフォルダ（JVM の {@code user.dir}） */
+    public static Path workDirectory() {
+        return Paths.get(System.getProperty("user.dir")).toAbsolutePath().normalize();
+    }
+
     public static Path stateDirectory() {
-        return Paths.get(System.getProperty("user.home"), DIR_NAME);
+        return workDirectory().resolve(DIR_NAME);
     }
 
     public static Path stateFile() {

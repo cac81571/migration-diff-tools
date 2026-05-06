@@ -61,6 +61,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
@@ -160,6 +161,7 @@ public class MigrationDiffToolFrame extends JFrame {
     private static final Insets LABEL_INSETS = new Insets(0, 3, 1, 3);
 
     private static final int EXTRACT_COPY_BTN_WIDTH_PX = 100;
+    private static final int DIFF_FILE_NAME_HISTORY_LIMIT = 20;
 
     private static final String DEFAULT_BEFORE_COPY_DEST = "C:\\tmp\\移行前";
     private static final String DEFAULT_AFTER_COPY_DEST = "C:\\tmp\\移行後";
@@ -302,9 +304,9 @@ public class MigrationDiffToolFrame extends JFrame {
         }
         comboExtractScript = new JComboBox<>(extractScriptModel);
         comboExtractScript.setEditable(true);
-        comboExtractScript.setPrototypeDisplayValue("C:\\work\\migration-diff-tools\\scripts\\extract.groovy");
+        comboExtractScript.setPrototypeDisplayValue("C:\\work\\migration-diff-tools\\scripts\\your-extract-script.groovy");
         comboExtractScript.setToolTipText(
-                "実行する抽出スクリプト（フルパス可。相対指定時は scripts フォルダ基準）");
+                "実行する抽出スクリプト（絶対パスで保存・実行）");
 
         taBeforeAdditional.setLineWrap(true);
         taAfterAdditional.setLineWrap(true);
@@ -455,6 +457,7 @@ public class MigrationDiffToolFrame extends JFrame {
 
             tfWinMerge.setText(propOrEmpty(p, UiStateStore.K_WINMERGE_PATH));
             tfDiffOutputFolder.setText(nonBlankOr(propOrEmpty(p, UiStateStore.K_DIFF_OUTPUT_FOLDER), DEFAULT_DIFF_OUTPUT_FOLDER));
+            applyDiffFileNameHistory(propOrEmpty(p, UiStateStore.K_DIFF_FILE_NAME_HISTORY));
             applyDiffFileNameSelection(propOrEmpty(p, UiStateStore.K_DIFF_FILE_NAME));
             applyExtractScriptSelection(propOrEmpty(p, UiStateStore.K_EXTRACT_SCRIPT));
         } catch (IOException ignored) {
@@ -479,10 +482,12 @@ public class MigrationDiffToolFrame extends JFrame {
         if (use.isEmpty()) {
             use = extractScriptConfig.getDefaultValue();
         }
+        use = absolutizeExtractScriptPath(use);
         DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboExtractScript.getModel();
         int found = -1;
         for (int i = 0; i < model.getSize(); i++) {
-            if (use.equals(model.getElementAt(i))) {
+            String candidate = absolutizeExtractScriptPath(model.getElementAt(i));
+            if (use.equals(candidate)) {
                 found = i;
                 break;
             }
@@ -503,18 +508,40 @@ public class MigrationDiffToolFrame extends JFrame {
 
     private String selectedExtractScriptFile() {
         Component ec = comboExtractScript.getEditor().getEditorComponent();
+        String raw;
         if (ec instanceof JTextField tf) {
-            return tf.getText().trim();
+            raw = tf.getText().trim();
+        } else {
+            Object o = comboExtractScript.getSelectedItem();
+            raw = o == null ? "" : o.toString().trim();
         }
-        Object o = comboExtractScript.getSelectedItem();
-        return o == null ? "" : o.toString().trim();
+        String abs = absolutizeExtractScriptPath(raw);
+        if (ec instanceof JTextField tf) {
+            tf.setText(abs);
+        }
+        comboExtractScript.setSelectedItem(abs);
+        return abs;
+    }
+
+    /** 抽出スクリプト指定を常に絶対パス化（空は空文字のまま）。 */
+    private String absolutizeExtractScriptPath(String scriptText) {
+        String raw = scriptText == null ? "" : scriptText.trim();
+        if (raw.isEmpty()) {
+            return "";
+        }
+        try {
+            Path p = Paths.get(raw);
+            if (!p.isAbsolute()) {
+                p = GroovyScriptRunner.resolveScriptsDirectory().resolve(p);
+            }
+            return p.normalize().toAbsolutePath().toString();
+        } catch (Exception ignored) {
+            return raw;
+        }
     }
 
     private void applyDiffFileNameSelection(String savedFromUiState) {
         String use = savedFromUiState == null ? "" : savedFromUiState.trim();
-        if (use.isEmpty()) {
-            use = diffFileNameConfig.getDefaultValue();
-        }
         DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboDiffFileName.getModel();
         int found = -1;
         for (int i = 0; i < model.getSize(); i++) {
@@ -535,6 +562,57 @@ public class MigrationDiffToolFrame extends JFrame {
         if (ec instanceof JTextField tf) {
             tf.setText(use);
         }
+    }
+
+    /** 保存済み履歴（改行区切り）を DIFF ファイル名コンボ候補へ反映する。 */
+    private void applyDiffFileNameHistory(String savedHistory) {
+        DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboDiffFileName.getModel();
+        String raw = savedHistory == null ? "" : savedHistory;
+        if (raw.isBlank()) {
+            return;
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        for (int i = 0; i < model.getSize(); i++) {
+            String s = model.getElementAt(i);
+            if (s != null && !s.trim().isEmpty()) {
+                merged.add(s.trim());
+            }
+        }
+        for (String line : raw.split("\\R")) {
+            String s = line == null ? "" : line.trim();
+            if (!s.isEmpty()) {
+                merged.add(s);
+            }
+        }
+        model.removeAllElements();
+        int count = 0;
+        for (String s : merged) {
+            model.addElement(s);
+            count++;
+            if (count >= DIFF_FILE_NAME_HISTORY_LIMIT) {
+                break;
+            }
+        }
+    }
+
+    /** 現在の DIFF ファイル名コンボ状態を履歴（改行区切り）として保存用に直列化。 */
+    private String serializeDiffFileNameHistory() {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        String current = currentDiffFileNameText();
+        if (!current.isEmpty()) {
+            values.add(current);
+        }
+        DefaultComboBoxModel<String> model = (DefaultComboBoxModel<String>) comboDiffFileName.getModel();
+        for (int i = 0; i < model.getSize(); i++) {
+            String s = model.getElementAt(i);
+            if (s != null && !s.trim().isEmpty()) {
+                values.add(s.trim());
+            }
+            if (values.size() >= DIFF_FILE_NAME_HISTORY_LIMIT) {
+                break;
+            }
+        }
+        return String.join(System.lineSeparator(), values);
     }
 
     private String currentDiffFileNameText() {
@@ -573,6 +651,7 @@ public class MigrationDiffToolFrame extends JFrame {
         p.setProperty(UiStateStore.K_WINMERGE_PATH, tfWinMerge.getText());
         p.setProperty(UiStateStore.K_DIFF_OUTPUT_FOLDER, tfDiffOutputFolder.getText());
         p.setProperty(UiStateStore.K_DIFF_FILE_NAME, currentDiffFileNameText());
+        p.setProperty(UiStateStore.K_DIFF_FILE_NAME_HISTORY, serializeDiffFileNameHistory());
         p.setProperty(UiStateStore.K_EXTRACT_SCRIPT, selectedExtractScriptFile());
 
         double ntp = dividerProportion(namesTargetPathsSplit);
